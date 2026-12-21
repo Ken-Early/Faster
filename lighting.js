@@ -1,0 +1,119 @@
+import {finishScale} from './vehicles.js'
+import * as T from 'three'
+
+// Linear HDR sky, bright sun or moon, and a broken horizon for reflections.
+function environment(renderer,night){
+ const w=512,h=256,data=new Float32Array(w*h*4)
+ const light=new T.Vector3(...(night?[1,.275,-.12]:[-.69,1,1.51])).normalize()
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+  const a=(i/w-.5)*Math.PI*2,b=(j/h-.5)*Math.PI
+  const x=Math.cos(a)*Math.cos(b),y=Math.sin(b),z=Math.sin(a)*Math.cos(b)
+  const horizon=.025+.12*Math.sin(6*a)**4+(night?.24*Math.sin(69*a)**8:.07*Math.sin(25*a)**4)
+  const sky=y>horizon,glow=Math.max(0,x*light.x+y*light.y+z*light.z)
+  const key=sky?(night?9:28)*glow**800+1.7*glow**24:0
+  const c=sky?(night?[.16,.24,.58]:[.62,1.05,1.65]):night?[.025,.022,.065]:[.18,.22,.28]
+  const k=4*(j*w+i)
+  for(let n=0;n<3;n++)data[k+n]=c[n]*(sky?1.65-y:1)+key*(night?[.58,.77,1]:[1,.87,.65])[n]
+  data[k+3]=1
+ }
+ const tex=new T.DataTexture(data,w,h,T.RGBAFormat,T.FloatType)
+ tex.mapping=T.EquirectangularReflectionMapping;tex.needsUpdate=true
+ const pm=new T.PMREMGenerator(renderer),target=pm.fromEquirectangular(tex)
+ pm.dispose();tex.dispose()
+ return target.texture
+}
+
+export function graphics(renderer,scene,camera,sun){
+ const settings={quality:2,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:.66,roughness:1}
+ const skies=[],key=new T.Vector3(),right=new T.Vector3(),up=new T.Vector3()
+ renderer.shadowMap.enabled=true
+ renderer.shadowMap.type=T.PCFSoftShadowMap
+ scene.add(sun.target)
+ sun.castShadow=true
+ Object.assign(sun.shadow.camera,{left:-23,right:23,top:23,bottom:-23,near:.5,far:150})
+ sun.shadow.camera.updateProjectionMatrix()
+ sun.shadow.bias=-.00012;sun.shadow.normalBias=.045
+ const hdr=!!renderer.extensions.has('EXT_color_buffer_float')
+ const target=new T.WebGLRenderTarget(1,1,{type:hdr?T.HalfFloatType:T.UnsignedByteType,
+  depthTexture:new T.DepthTexture(1,1),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter})
+ const uniforms={imageMap:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new T.Vector2()},
+  night:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
+ const quad=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
+  depthTest:false,depthWrite:false,uniforms,
+  vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader:`
+  uniform sampler2D imageMap,depthMap;
+  uniform float exposure,bloom,occlusion,ink,night,quality;
+  uniform vec2 pixel;
+  varying vec2 v;
+  float depth(vec2 p){return .12/(1.-.99992*texture2D(depthMap,p).r);}
+  void main(){
+   vec3 rgb=texture2D(imageMap,v).rgb;
+   float z=depth(v),edge=0.,ao=0.;
+   if(z<110.){
+    for(int i=0;i<8;i++){
+     float a=float(i)*.785398;
+     vec2 d=vec2(cos(a),sin(a))*pixel;
+     float gap=depth(v+d*1.35)-z;
+     edge=max(edge,smoothstep(.018,.09,gap/z));
+     if(quality>1.){
+      float diff=z-depth(v+d*clamp(110./z,3.,19.));
+      ao+=smoothstep(.03,.24,diff)*(1.-smoothstep(.38,1.4,diff));
+     }
+    }
+    rgb*=1.-ao*.115*occlusion;
+    float l=dot(rgb,vec3(.21,.72,.07));
+    float band=fract(sqrt(l)*6.);
+    rgb*=1.+ink*.19*(smoothstep(.4,.6,band)-band);
+    rgb=mix(rgb,vec3(.004,.003,.012),edge*ink*(1.-smoothstep(16.,65.,z)));
+   }
+   if(bloom>0.){
+    vec3 glow=textureLod(imageMap,v,2.6).rgb*.6+textureLod(imageMap,v,4.3).rgb*.4;
+    rgb+=bloom*max(glow-vec3(mix(.85,.25,night)),vec3(0.));
+   }
+   rgb*=exposure;
+   rgb=rgb*(1.+rgb*.18)/(1.+rgb*.75);
+   rgb=mix(vec3(dot(rgb,vec3(.21,.72,.07))),rgb,1.11);
+   rgb*=1.-.32*dot(v-.5,v-.5);
+   gl_FragColor=vec4(max(rgb,vec3(0.)),1.);
+   #include <colorspace_fragment>
+  }`
+ }))
+ quad.frustumCulled=false
+ const screen=new T.OrthographicCamera(-1,1,1,-1,0,1)
+ let level=0
+ function course(dark){
+  uniforms.night.value=+dark
+  key.copy(sun.position).normalize().multiplyScalar(70)
+  right.crossVectors(camera.up,key).normalize();up.crossVectors(key,right).normalize()
+  scene.environment=skies[+dark]??=environment(renderer,dark)
+ }
+ function draw(p,f){
+  const q=settings.quality
+  if(level!==q){
+   level=q
+   const size=[0,1024,2048,4096][q]
+   sun.shadow.map?.dispose();sun.shadow.map=null
+   sun.shadow.mapSize.set(size,size)
+   renderer.setPixelRatio(Math.min(devicePixelRatio,[0,1,1.35,1.75][q]))
+   renderer.setSize(innerWidth,innerHeight,false)
+  }
+  const w=renderer.domElement.width,h=renderer.domElement.height
+  target.setSize(w,h);uniforms.pixel.value.set(1/w,1/h)
+  for(const name in settings)uniforms[name].value=settings[name]
+  finishScale.value=settings.roughness
+  sun.shadow.intensity=settings.shadows
+  sun.target.position.copy(p).addScaledVector(f,8)
+  // Lock the light projection to shadow texels to reduce shimmer in motion.
+  const texel=46/sun.shadow.mapSize.x
+  for(const axis of [right,up]){
+   const offset=sun.target.position.dot(axis)
+   sun.target.position.addScaledVector(axis,Math.round(offset/texel)*texel-offset)
+  }
+  sun.position.copy(sun.target.position).add(key)
+  scene.environmentIntensity=settings.reflections*(uniforms.night.value?.42:.31)
+  renderer.setRenderTarget(target);renderer.render(scene,camera)
+  renderer.setRenderTarget(null);renderer.render(quad,screen)
+ }
+ return {settings,course,draw}
+}

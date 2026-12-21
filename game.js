@@ -1,3 +1,4 @@
+import {graphics} from './lighting.js'
 import {makeRoadLife} from './roadlife.js'
 import {buildForest} from './forest.js'
 import {hazards,skeletons,forest,selectForest,tune,ground,netTime,watchSeconds} from './sim.js'
@@ -15,9 +16,10 @@ const scene=new T.Scene(),camera=new T.PerspectiveCamera(60,1,.12,1500)
 scene.background=new T.Color(0x93dafa)
 scene.fog=new T.Fog(0xb7e7f9,145,570)
 const sun=new T.DirectionalLight(0xffedca,2.05)
-sun.position.set(-120,200,100)
+sun.position.set(-95,138,208)
 const skyLight=new T.HemisphereLight(0xfffaff,0xb2aac3,1.8)
 scene.add(sun,skyLight)
+const lighting=graphics(renderer,scene,camera,sun)
 const harbor=new T.Group(),woods=new T.Group()
 scene.add(harbor,woods)
 const ambient=scenery(harbor,{})
@@ -36,12 +38,13 @@ function chooseCourse(useForest){
   // Low moonlight rakes across trunks and leaves the road to the headlights.
   sun.position.set(200,55,-24)
   sun.color.setHex(0x93baff);sun.intensity=.86
-  skyLight.color.setHex(0x879ad9);skyLight.groundColor.setHex(0x423055);skyLight.intensity=.36
+  skyLight.color.setHex(0x879ad9);skyLight.groundColor.setHex(0x423055);skyLight.intensity=.48
  }else{
-  sun.position.set(-120,200,100)
-  sun.color.setHex(0xffedca);sun.intensity=2.05
-  skyLight.color.setHex(0xfffaff);skyLight.groundColor.setHex(0xb2aac3);skyLight.intensity=1.8
+  sun.position.set(-95,138,208)
+  sun.color.setHex(0xffedca);sun.intensity=4.2
+  skyLight.color.setHex(0xfffaff);skyLight.groundColor.setHex(0xb2aac3);skyLight.intensity=.82
  }
+ lighting.course(forest)
  $('pines').classList.toggle('active',forest)
  $('port').classList.toggle('active',!forest)
  dock()
@@ -60,8 +63,6 @@ function model(id,type){
  const key=id+type
  if(!vehicles.has(key)){
  const m=makeVehicle(type,type==='miata'?[0xff68ae,0xc18aff][id]:id===0&&type==='bellows'?0xd4ed17:colors[id])
- const shadow=new T.Mesh(new T.CircleGeometry(1,20),new T.MeshBasicMaterial({color:0x091020,transparent:true,opacity:.68,depthWrite:false}))
- shadow.rotation.x=-Math.PI/2;shadow.scale.set(type==='bike'?.63:1.35,2.06,1);shadow.position.y=.055;m.add(shadow);m.userData.shadow=shadow
  const plume=new T.InstancedMesh(new T.OctahedronGeometry(1),new T.MeshBasicMaterial({color:0xe5fcff}),42)
  plume.frustumCulled=false;m.add(plume);m.userData.plume=plume
  vehicles.set(key,m);scene.add(m)
@@ -210,13 +211,8 @@ function updateModel(c,dt){
  m.rotation.set(ride.pitch,-a-c.yaw-Math.PI/2,ride.roll,'YXZ')
  m.userData.update(dt,c.v,c.steer,c.pulse>0,clock,ride.travel,c.frontAngle,c.power,c.fanBias)
  m.userData.setLights(forest,c.braking,c.damage>=12)
+ m.userData.beam.castShadow=forest&&c.id===seat&&lighting.settings.quality>1
  life.damage(m,c,dt,ride.travel,clock)
- const shadow=m.userData.shadow
- shadow.position.set(0,ground(s,d).height-ride.y+.035,0).applyQuaternion(m.quaternion.clone().invert())
- const normal=new T.Vector3(ground(s,d-1).height-ground(s,d+1).height,2,ground(s+1,d).height-ground(s-1,d).height).normalize()
- normal.applyAxisAngle(new T.Vector3(0,1,0),-a-Math.PI/2).applyQuaternion(m.quaternion.clone().invert())
- shadow.quaternion.setFromUnitVectors(new T.Vector3(0,0,1),normal)
- shadow.material.opacity=.68/(1+c.air*.6)
  const strength=Math.max(c.drift,c.skid*2)
  const plume=m.userData.plume
  plume.visible=!c.air&&(c.wet||strength>0)&&c.v>3
@@ -256,11 +252,11 @@ function render(c,dt){
  look.y+=preview?.95:(-.68+grade*3)-climb*3.5
  camera.lookAt(look)
  if(forest){night.view(camera,c);forestWatches(clock,c)}else track(clock,c)
- renderer.setViewport(0,y,w,h);renderer.setScissor(0,y,w,h);renderer.render(scene,camera)
+ lighting.draw(p,f)
  if(mode==='race'||mode==='grid')hud(c)
 }
-function resize(){renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setSize(innerWidth,innerHeight,false)}
-addEventListener('resize',resize);resize();renderer.setScissorTest(true)
+function resize(){renderer.setSize(innerWidth,innerHeight,false)}
+addEventListener('resize',resize);resize();renderer.setScissorTest(false)
 function driving(){
  return (mode==='grid'||mode==='race')&&$('panel').hidden&&$('debug').hidden
 }
@@ -557,11 +553,14 @@ function rankedResults(m){
 }
 chooseCourse(true);requestAnimationFrame(frame)
 
-const debug=$('debug'),defaults={...tune}
+const debug=$('debug'),defaults={...tune,...lighting.settings}
 function toggleTune(){debug.hidden=!debug.hidden}
 $('tweak').onclick=toggleTune
 $('closeTune').onclick=toggleTune
 for(const [key,label,min,max,inc] of [
+ ['quality','Graphics 1 Low / 2 High / 3 Ultra',1,3,1],
+ ['exposure','Exposure',.5,2,.05],['reflections','Reflections',0,2,.05],['shadows','Shadow darkness',0,1,.05],
+ ['bloom','Bloom',0,1.5,.05],['occlusion','Ambient occlusion',0,1,.05],['ink','Comic shading',0,1,.05],['roughness','Vehicle roughness',.4,2,.05],
  ['suspension','Suspension travel',0,2,.05],['grip','Lateral grip',1,9,.1],
  ['sensitivity','Steering sensitivity (%)',25,200,5],
  ['speed','Drift speed (km/h)',18,108,1],['angle','Slip angle (°)',3,28,1],
@@ -575,7 +574,8 @@ for(const [key,label,min,max,inc] of [
  let saved
  try{saved=localStorage.getItem(storageKey)}catch{}
  function update(){
-  tune[key]=Number(slider.value)/factor
+  if(key in lighting.settings)lighting.settings[key]=Number(slider.value)
+  else tune[key]=Number(slider.value)/factor
   row.querySelector('output').value=key==='assist'?(tune.assist?'On':'Off'):slider.value
   save.textContent=saved===slider.value?'Saved':'Save'
  }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+export const finishScale={value:1}
 const ink = 0x100f21, rubber = 0x242036, carbon = 0x383750, steel = 0x8292ad;
 const ivory = 0xffedcc, red = 0xff4524, amber = 0xffc20a, cyan = 0x00daff;
 const pi = Math.PI, up = new THREE.Vector3(0,1,0);
@@ -9,7 +10,7 @@ const angles = (n,fn) => { for(let i=0;i<n;i++) fn(i*2*pi/n,i); };
 
 // Bake small painted parts together. Keep a separate batch only for each moving assembly.
 function parts() {
-  const p=[], n=[], c=[], indices=[], outlines=[];
+  const finishData=[],p=[], n=[], c=[], indices=[], outlines=[];
   function add(g, tint, x,y,z, rotation=null, scale=null, edge=false) {
     if(scale) g.scale(...scale);
     if(rotation) g.applyQuaternion(rotation.isQuaternion ? rotation :
@@ -23,7 +24,8 @@ function parts() {
     const col=new THREE.Color(tint), start=p.length/3;
     p.push(...g.attributes.position.array);
     n.push(...g.attributes.normal.array);
-    for(let i=0;i<g.attributes.position.count;i++) c.push(col.r,col.g,col.b);
+    const surface=tint===steel?[.23,.92,.1]:[rubber,ink,carbon].includes(tint)?[.86,.03,0]:[.33,.24,.83]
+    for(let i=0;i<g.attributes.position.count;i++){c.push(col.r,col.g,col.b);finishData.push(...surface)}
     if(g.index) for(const idx of g.index.array) indices.push(start+idx);
     else for(let i=start;i<p.length/3;i++) indices.push(i);
     g.dispose();
@@ -66,7 +68,34 @@ function parts() {
       g.setAttribute(key,new THREE.Float32BufferAttribute(arr,3));
     g.setIndex(indices);
     const mesh=new THREE.Mesh(g,unlit ? new THREE.MeshBasicMaterial({vertexColors:true}) :
-      new THREE.MeshPhongMaterial({vertexColors:true,shininess:26,specular:0x242034}));
+      new THREE.MeshPhysicalMaterial({vertexColors:true,clearcoat:1,clearcoatRoughness:.18}));
+    if(!unlit){
+      g.setAttribute('surfaceData',new THREE.Float32BufferAttribute(finishData,3))
+      mesh.receiveShadow=true
+      mesh.material.onBeforeCompile=shader=>{
+        shader.uniforms.finishScale=finishScale
+        shader.vertexShader='attribute vec3 surfaceData; varying vec3 finishInfo,localPos;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nfinishInfo=surfaceData;localPos=position;')
+        shader.fragmentShader='uniform float finishScale; varying vec3 finishInfo,localPos;\n'+shader.fragmentShader
+         .replace('#include <roughnessmap_fragment>',`
+           float scar=step(diffuse.g,.8)*step(.94,sin(dot(localPos,vec3(74.,193.,29.))+sin(localPos.z*41.)))*step(.5,finishInfo.z);
+           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.38,.41,.45),scar);
+           float roughnessFactor=clamp(finishInfo.x*finishScale,.09,1.);
+         `)
+         .replace('#include <metalnessmap_fragment>','float metalnessFactor=max(scar*.9,finishInfo.y);')
+         .replace('#include <lights_physical_fragment>','#include <lights_physical_fragment>\nmaterial.clearcoat*=finishInfo.z*(1.-scar);')
+      }
+    }
+    if(!unlit&&finishData[0]===.86&&finishData[1]===.03){
+      const compile=mesh.material.onBeforeCompile
+      mesh.material.onBeforeCompile=shader=>{
+        compile(shader)
+        shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+          #include <normal_fragment_maps>
+          vec3 tread=sin(localPos*vec3(148.,110.,110.));
+          normal=normalize(normal+tread*.085*step(.8,finishInfo.x));
+        `)
+      }
+    }
     mesh.position.set(x,y,z);
     mesh.castShadow=!unlit;
     parent.add(mesh);
@@ -360,7 +389,7 @@ function miata(root,body,lights,paint){
  box(ink,0,1.367,-.329,1.38,.074,.083,null,true)
  box(paint,0,1.402,-.33,1.36,.019,.08)
  const glass=new THREE.Mesh(new THREE.PlaneGeometry(1.36,.64),
-  new THREE.MeshBasicMaterial({color:0x80edff,opacity:.24,transparent:true,side:THREE.DoubleSide,depthWrite:false}))
+  new THREE.MeshPhysicalMaterial({roughness:.08,metalness:.35,clearcoat:1,color:0x80edff,opacity:.24,transparent:true,side:THREE.DoubleSide,depthWrite:false}))
  glass.position.set(0,1.075,-.5);glass.rotation.x=.535;root.add(glass)
  box(ink,0,1.262,-.258,.24,.073,.056)
  // Folded roof behind the seats, driver with a satin bow.
@@ -462,15 +491,17 @@ function vehicleLights(chassis,type){
  const lenses=front.finish(chassis,0,0,0,true)
  const tails=rear.finish(chassis,0,0,0,true)
  // One low beam per vehicle.
- const beam=new THREE.SpotLight(0xffecbf,136,54,.55,.65,.48)
+ const beam=new THREE.SpotLight(0xffecbf,124,54,.55,.65,1.12)
  beam.position.set(0,height,nose-.09)
  beam.target.position.set(0,height-1.35,nose-21)
+ chassis.parent.userData.beam=beam
+ beam.shadow.mapSize.set(1024,1024);beam.shadow.normalBias=.035;beam.shadow.bias=-.00025
  chassis.add(beam,beam.target)
  return (night,braking,broken)=>{
   const on=night&&!broken
   beam.visible=on
-  lenses.material.color.setHex(on?0xfff9dc:broken?0x252335:0x8591a3)
-  tails.material.color.setHex(braking?0xff4834:night?0xbf1023:0x821322)
+  lenses.material.color.setHex(on?0xfff9dc:broken?0x252335:0x8591a3).multiplyScalar(on?3:1)
+  tails.material.color.setHex(braking?0xff4834:night?0xbf1023:0x821322).multiplyScalar(braking?3:1)
   for(const g of headlights)g.visible=on
   for(const g of brakes)g.material.opacity=braking?1:night?.18:0
  }

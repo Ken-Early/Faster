@@ -92,7 +92,18 @@ export function buildTrack(scene,watchesOnly=false){
  }}
  const g=new T.BufferGeometry()
  g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('color',new T.Float32BufferAttribute(colors,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx)
- mat.vertexColors=true;scene.add(new T.Mesh(g,mat))
+ g.computeVertexNormals()
+ const surface=new T.MeshStandardMaterial({map:mat.map,vertexColors:true,side:T.DoubleSide,roughness:mat===water?.17:mat===road?.69:.93,metalness:mat===water?.28:.02,bumpMap:mat.map,bumpScale:mat===water?.09:.028})
+ if(mat===road)surface.onBeforeCompile=shader=>{
+  shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
+   #include <roughnessmap_fragment>
+   float shore=smoothstep(.29,.49,abs(vMapUv.x-.5));
+   float damp=shore*smoothstep(.28,.72,sin(vMapUv.y*3.8)*.36+.5+.12*sin(vMapUv.x*76.));
+   roughnessFactor=mix(roughnessFactor,.22,damp);
+   diffuseColor.rgb*=1.-.35*damp;
+  `)
+ }
+ const stripMesh=new T.Mesh(g,surface);stripMesh.receiveShadow=true;scene.add(stripMesh)
  }
  for(const [a,b] of [[0,340],[660,L]])strip(a,b,s=>[-width(s),width(s)],road,24,true)
  for(const b of ['water','road'])strip(340,660,s=>[lane(s,b)-7,lane(s,b)+7],b==='water'?water:road,16,true)
@@ -208,7 +219,8 @@ export function buildTrack(scene,watchesOnly=false){
  gantry(0,'FASTER',gold);gantry(334);gantry(180,'01   //   DOCK',white);gantry(675,'03   //   MERGE',white);gantry(820,'04   //   CREST',gold)
  const checks=paint(x=>{for(let i=0;i<24;i++)for(let j=0;j<2;j++){x.fillStyle=(i+j)%2?white:ink;x.fillRect(i*512/24,j*256,22,256)}})
  ribbon(0,2,'main',(w,j)=>j?w:-w,()=>.036,checks,2)
- const mesh=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshBasicMaterial(),solids.length)
+ const mesh=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial({roughness:.7}),solids.length)
+ mesh.castShadow=mesh.receiveShadow=true
  solids.forEach(([m,c],i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,new T.Color(c))});scene.add(mesh)
  return (t,c)=>{water.map.offset.y=-t*.26;showWatches(t,c)}
 }

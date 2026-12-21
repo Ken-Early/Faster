@@ -28,7 +28,8 @@ function sky(scene){
    vec3 cloud=mix(vec3(.105,.11,.19),vec3(.017,.019,.052),smoothstep(.46,.69,n));
    cloud+=vec3(.47,.39,.26)*exp(-m*5.)*(1.-smoothstep(.43,.58,n));
    col=mix(col,cloud,smoothstep(.42,.53,n-.18*exp(-m*6.)));
-   gl_FragColor=vec4(col,1.);
+   gl_FragColor=vec4(pow(col,vec3(2.2)),1.);
+   #include <colorspace_fragment>
   }`
  })
  const sphere=new T.Mesh(new T.SphereGeometry(750,40,24),mat)
@@ -103,19 +104,21 @@ export function buildForest(scene){
   for(const [name,data,size] of [['position',points,3],['color',colors,3],['uv',uv,2]])g.setAttribute(name,new T.Float32BufferAttribute(data,size))
   g.setIndex(indices)
   g.computeVertexNormals()
-  scene.add(new T.Mesh(g,new T.MeshLambertMaterial({map,vertexColors:true,side:T.DoubleSide})))
+  const surface=new T.Mesh(g,new T.MeshStandardMaterial({map,vertexColors:true,side:T.DoubleSide,roughness:river?.13:map===soil?.48:.74,bumpMap:map,bumpScale:river?.12:.045}))
+  surface.receiveShadow=true;scene.add(surface)
  }
  ribbon(0,610,-8,8,road);ribbon(610,688,-8,8,soil);ribbon(688,L,-8,8,road)
  ribbon(0,L,-60,-8,floor);ribbon(0,L,8,60,floor)
  ribbon(293,317,-60,60,water,true)
  const stone=new T.DodecahedronGeometry(1,0)
  const dummy=new T.Object3D()
- function batch(geo,items,mat=new T.MeshLambertMaterial({flatShading:true})){
+ function batch(geo,items,mat=new T.MeshStandardMaterial({flatShading:true,roughness:.51})){
   const mesh=new T.InstancedMesh(geo,mat,items.length)
   items.forEach(([p,x,y,z,color,angle=0],i)=>{
    dummy.position.copy(p);dummy.rotation.set(0,angle,0);dummy.scale.set(x,y,z)
    dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,new T.Color(color))
   })
+  mesh.castShadow=mesh.receiveShadow=!mat.isMeshBasicMaterial
   scene.add(mesh);return mesh
  }
  const stones=[],debris=[],lights=[],boards=[]
@@ -202,7 +205,7 @@ export function buildForest(scene){
   return mergeGeometries(parts)
  }
  const trees=hazards.filter(h=>!h.rock)
- const forestMat=new T.MeshLambertMaterial({vertexColors:true,flatShading:true})
+ const forestMat=new T.MeshStandardMaterial({roughness:.86,vertexColors:true,flatShading:true})
  // Cut away only the part of a tree between this camera and its driver.
  function cameraClearance(shader){
   shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
@@ -215,6 +218,7 @@ export function buildForest(scene){
  forestMat.onBeforeCompile=cameraClearance
  const batches=[tree(false),tree(true)].map(geo=>{
   const m=new T.InstancedMesh(geo,forestMat,trees.length)
+  m.castShadow=m.receiveShadow=true
   m.count=0;m.frustumCulled=false;scene.add(m);return m
  })
  const falling=new Map()
@@ -246,7 +250,7 @@ export function buildForest(scene){
    }
    if(!f){
     h.mesh.setMatrixAt(h.index,new T.Matrix4().makeScale(0,0,0));h.mesh.instanceMatrix.needsUpdate=true
-    f=new T.Mesh(h.mesh.geometry,forestMat.clone());f.material.transparent=true
+    f=new T.Mesh(h.mesh.geometry,forestMat.clone());f.castShadow=f.receiveShadow=true;f.material.transparent=true
     f.material.onBeforeCompile=cameraClearance
     h.matrix.decompose(f.position,f.quaternion,f.scale)
     f.userData.base=f.quaternion.clone();falling.set(h,f);scene.add(f)
@@ -296,8 +300,8 @@ export function buildForest(scene){
   const p=pose(s,side*(8.2+rnd()*.7))
   spores.push([vec(p.x,p.y+.6+rnd()*2,p.z),.36,.17,.28,s%4?0x45f2cc:0x8bb8ff])
  }
- scene.add(new T.Mesh(mergeGeometries(trunk),forestMat))
- batch(stone,leaves);batch(stone,spores,new T.MeshBasicMaterial())
+ const tunnel=new T.Mesh(mergeGeometries(trunk),forestMat);tunnel.castShadow=tunnel.receiveShadow=true;scene.add(tunnel)
+ batch(stone,leaves);batch(stone,spores,new T.MeshBasicMaterial({color:new T.Color(1.6,2.4,2.2)}))
  // Reuse the articulated pieces as debris, with no rigid bodies to slow racers.
  const boneColor=0xffecc3
  const parts=[]
@@ -343,9 +347,13 @@ export function buildForest(scene){
   group.rotation.y=-p.a-pi/2
   group.position.set(p.x,p.y,p.z)
   const mat=new T.MeshLambertMaterial({vertexColors:true,emissive:0x29202a,transparent:true})
+  mat.onBeforeCompile=shader=>{
+   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
+    '#include <color_fragment>\nif(diffuseColor.g>diffuseColor.r*2.0) totalEmissiveRadiance+=vec3(.14,3.,1.7);')
+  }
   for(const part of parts){
    const m=new T.Mesh(part.geo,mat)
-   m.position.copy(part.pos);group.add(m)
+   m.castShadow=true;m.receiveShadow=true;m.position.copy(part.pos);group.add(m)
   }
   scene.add(group);cast.set(actor,{group,mat,alarm:0})
  }

@@ -93,7 +93,10 @@ function backdrop(scene, rand) {
         float f=texture2D(grain,q).r*.68+texture2D(grain,q.yx*2.3-vec2(.02*t,.0)).r*.32;
         vec3 c=mix(vec3(.003,.105,.21),vec3(.0,.50,.51),.3*v+.38*step(.45,f)+.28*step(.57,f));
         c=mix(c,vec3(.29,.91,.94),smoothstep(.675,.71,f));
-        c+=vec3(.71,.3,.27)*smoothstep(.74,.8,f);
+        c+=vec3(2.7,2.35,1.7)*smoothstep(.71,.77,f);
+        vec3 reflected=reflect(normalize(world-cameraPosition),normalize(vec3((v-.5)*.42,1.,(f-.5)*.58)));
+        c+=vec3(3.,2.5,1.7)*pow(max(dot(reflected,normalize(vec3(-.69,1.,1.51))),0.),64.);
+        c=mix(c,vec3(.53,.79,.96),.32*pow(1.-abs(reflected.y),5.));
         c=mix(c,vec3(.22,.67,.85),smoothstep(90.,540.,d));
         gl_FragColor=vec4(c,1.);
         #include <colorspace_fragment>
@@ -141,7 +144,7 @@ export function scenery(scene,track) {
       new THREE.Quaternion().setFromUnitVectors(V(0,1,0),axis.normalize()));
   };
   const flush=(obj=scene)=>{
-    obj.add(new THREE.Mesh(mergeGeometries(pieces),mat));
+    const solid=new THREE.Mesh(mergeGeometries(pieces),mat);solid.castShadow=solid.receiveShadow=true;obj.add(solid);
     if(lines.length)obj.add(new THREE.LineSegments(mergeGeometries(lines),edges));
     pieces=[];lines=[];
   };
