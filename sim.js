@@ -445,7 +445,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const checkpoints=forest?[lap*L]:[(lap-1)*L+340,(lap-1)*L+660,lap*L]
  if(ds>0&&c.offRoad)for(const checkpoint of checkpoints){
   if(prev<checkpoint&&c.distance>=checkpoint){
-   c.penalty+=3
+   c.penalty+=1
    c.clean=false
    emit(c,'penalty')
   }

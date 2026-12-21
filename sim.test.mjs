@@ -144,7 +144,7 @@ test('off-road finish crossing resets onto track before the finish line',()=>{
   tick([c],[{gas:1}],step,(_,event)=>events.push(event))
   assert.ok(events.includes('reset'))
   assert.equal(c.finish,0)
-  assert.equal(c.penalty,3)
+  assert.equal(c.penalty,1)
   assert.equal(c.offRoad,false)
   assert.ok(c.distance<3*L)
   assert.ok(Math.abs(c.d)<1)

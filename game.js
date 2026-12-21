@@ -162,7 +162,7 @@ function event(c,name,other,closing){
   return
  }
  if(c.id!==seat||c.finish&&name!=='finish')return
- const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',penalty:'CHECKPOINT PENALTY  +3 SEC',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
+ const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',penalty:'CHECKPOINT PENALTY  +1 SEC',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
  if(name==='watch'){
   c.watchAt=time
   sound.cue('watch')
