@@ -135,3 +135,18 @@ test('stopwatches save a second each without changing turbo',()=>{
  assert.equal(c.saved,2)
  assert.equal(out.filter(x=>x==='watch').length,2)
 })
+test('off-road finish crossing resets onto track before the finish line',()=>{
+ const saved=tune.assist;tune.assist=0
+ try{
+  const c=create(['spindle'])[0],events=[]
+  c.lap=3;c.distance=3*L-.05;c.d=12;c.v=20
+  c.travelHeading=bearing(c.distance,'main')
+  tick([c],[{gas:1}],step,(_,event)=>events.push(event))
+  assert.ok(events.includes('reset'))
+  assert.equal(c.finish,0)
+  assert.equal(c.offRoad,false)
+  assert.ok(c.distance<3*L)
+  assert.ok(Math.abs(c.d)<1)
+  assert.ok(c.ghost>0)
+ }finally{tune.assist=saved}
+})

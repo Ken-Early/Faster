@@ -472,6 +472,15 @@ export function tick(cars,inputs,time,emit=()=>{}){
   }
   c.vy=clamp(rise,-14,11);c.air=0
  }
+ if(c.distance>=lap*L&&lap===3&&!c.finish&&c.offRoad){
+  // Restore finishers to the road with enough room to approach the line again.
+  c.distance=lap*L-2.5
+  c.d=0;c.slide=c.yaw=0;c.travelHeading=undefined
+  c.v=Math.max(0,c.v*.43);c.ghost=.75;c.pulse=0
+  c.offRoad=false;c.drifting=false;c.cam=undefined
+  c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=c.chain=c.chainTime=0
+  emit(c,'reset')
+ }
  if(c.distance>=lap*L){
  if(lap===3&&!c.finish){c.finish=time-dt*(c.distance-3*L)/ds;emit(c,'finish')}
  else if(!c.finish){c.lap++;c.collected.clear();c.flow=c.lap===2?-1:1;emit(c,'lap')}
