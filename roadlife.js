@@ -8,6 +8,8 @@ export function makeRoadLife(scene){
  // Cosmetic debris shares two draw calls, independent of the detachable panels.
  function batch(geometry,count){
   const mesh=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({side:T.DoubleSide}),count)
+  // Allocate instance colors before warmup so impact effects reuse that shader.
+  mesh.setColorAt(0,new T.Color())
   mesh.frustumCulled=false;mesh.count=0;scene.add(mesh)
   return {mesh,count,particles:[]}
  }
@@ -58,7 +60,7 @@ export function makeRoadLife(scene){
   if(mesh.count){mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true}
  }
  // Four tapered, travelling ribbons per drafting pair, in world coordinates.
- const wakes=new Map(),steps=18
+ const steps=18
  function makeWake(){
   const geometry=new T.BufferGeometry(),indices=[]
   const vertices=new T.BufferAttribute(new Float32Array(4*(steps+1)*6),3)
@@ -72,13 +74,15 @@ export function makeRoadLife(scene){
   mesh.frustumCulled=false;scene.add(mesh)
   return mesh
  }
+ const localWake=makeWake()
+ localWake.visible=false
  function draft(c,models,clock,viewer){
   const model=models[c.id],data=model.userData
   const active=c.drafting&&!c.ghost&&!c.air&&!c.finish
   for(const panel of data.panels)panel.material.emissive.setHex(active?0x155668:0)
-  let mesh=wakes.get(c.id)
-  if(!active||c.id!==viewer){if(mesh)mesh.visible=false;return}
-  if(!mesh){mesh=makeWake();wakes.set(c.id,mesh)}
+  if(c.id!==viewer)return
+  const mesh=localWake
+  if(!active){mesh.visible=false;return}
   mesh.visible=true
   const start=models[c.draftTarget].position,end=model.position
   const dx=end.x-start.x,dz=end.z-start.z,length=Math.max(.1,Math.hypot(dx,dz))
@@ -161,7 +165,7 @@ export function makeRoadLife(scene){
  }
  function clear(){
   for(const pool of [sparks,chips]){pool.particles.length=0;pool.mesh.count=0}
-  for(const mesh of wakes.values())mesh.visible=false
+  localWake.visible=false
   for(const {body,copy} of pieces){world.removeBody(body);scene.remove(copy)}
   pieces.length=0
   for(const a of crabs)Object.assign(a,{x:a.start,run:0,fly:0,wait:0})

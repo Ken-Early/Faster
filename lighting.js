@@ -24,7 +24,7 @@ function environment(renderer,night){
 }
 
 export function graphics(renderer,scene,camera,sun){
- const settings={quality:2,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:.66,roughness:1}
+ const settings={quality:2,nativeResolution:0,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:.66,roughness:1}
  const skies=[],key=new T.Vector3(),right=new T.Vector3(),up=new T.Vector3()
  renderer.shadowMap.enabled=true
  renderer.shadowMap.type=T.PCFSoftShadowMap
@@ -81,7 +81,34 @@ export function graphics(renderer,scene,camera,sun){
  }))
  quad.frustumCulled=false
  const screen=new T.OrthographicCamera(-1,1,1,-1,0,1)
- let level=0
+ let level=0,lastRatio=0
+ const warmed=new Set()
+ // Submit an actual draw for first-use materials and textures before the race.
+ // A tiny scissor avoids shading the full screen or displaying hidden effects.
+ function prepare(){
+  const key=uniforms.night.value+':'+level+':'+scene.children.filter(m=>m.visible&&m.userData.beam).length
+  if(warmed.has(key))return
+  const restore=[]
+  function visit(o){
+   if(o.isLight||(!o.visible&&o.isGroup&&o.parent===scene))return
+   if(o.isMesh||o.isSprite||o.isLine){
+    restore.push([o,o.visible,o.frustumCulled,o.count])
+    o.visible=true;o.frustumCulled=false
+    if(o.isInstancedMesh&&!o.count)o.count=1
+   }
+   for(const child of o.children)visit(child)
+  }
+  visit(scene)
+  renderer.setScissor(0,0,4,4);renderer.setScissorTest(true)
+  try{renderer.render(scene,camera);warmed.add(key)}
+  finally{
+   renderer.setScissorTest(false)
+   for(const [o,visible,culled,count] of restore){
+    o.visible=visible;o.frustumCulled=culled
+    if(o.isInstancedMesh)o.count=count
+   }
+  }
+ }
  function course(dark){
   uniforms.night.value=+dark
   key.copy(sun.position).normalize().multiplyScalar(70)
@@ -92,11 +119,18 @@ export function graphics(renderer,scene,camera,sun){
   const q=settings.quality
   if(level!==q){
    level=q
-   const size=[0,1024,2048,4096][q]
+   const size=[0,1024,2048,3072][q]
    sun.shadow.map?.dispose();sun.shadow.map=null
    sun.shadow.mapSize.set(size,size)
-   renderer.setPixelRatio(Math.min(devicePixelRatio,[0,1,1.35,1.75][q]))
-   renderer.setSize(innerWidth,innerHeight,false)
+  }
+  // Bound HDR, depth and post-processing bandwidth on large displays.
+  // The HTML HUD stays at the browser's native resolution.
+  const budget=[0,1920*1080,2560*1440,3072*1728][q]
+  const ratio=settings.nativeResolution?devicePixelRatio:
+   Math.min(devicePixelRatio,[0,1,1.35,1.75][q],Math.sqrt(budget/(innerWidth*innerHeight)))
+  if(lastRatio!==ratio){
+   renderer.setPixelRatio(ratio)
+   lastRatio=ratio
   }
   const w=renderer.domElement.width,h=renderer.domElement.height
   target.setSize(w,h);uniforms.pixel.value.set(1/w,1/h)
@@ -112,7 +146,7 @@ export function graphics(renderer,scene,camera,sun){
   }
   sun.position.copy(sun.target.position).add(key)
   scene.environmentIntensity=settings.reflections*(uniforms.night.value?.42:.31)
-  renderer.setRenderTarget(target);renderer.render(scene,camera)
+  renderer.setRenderTarget(target);prepare();renderer.render(scene,camera)
   renderer.setRenderTarget(null);renderer.render(quad,screen)
  }
  return {settings,course,draw}

@@ -499,7 +499,9 @@ function vehicleLights(chassis,type){
  chassis.add(beam,beam.target)
  return (night,braking,broken)=>{
   const on=night&&!broken
-  beam.visible=on
+  // Keep the shader's light count stable when a headlight breaks.
+  beam.visible=night
+  beam.intensity=on?124:0
   lenses.material.color.setHex(on?0xfff9dc:broken?0x252335:0x8591a3).multiplyScalar(on?3:1)
   tails.material.color.setHex(braking?0xff4834:night?0xbf1023:0x821322).multiplyScalar(braking?3:1)
   for(const g of headlights)g.visible=on

@@ -33,7 +33,7 @@ function sky(scene){
   }`
  })
  const sphere=new T.Mesh(new T.SphereGeometry(750,40,24),mat)
- sphere.renderOrder=-10;scene.add(sphere)
+ sphere.renderOrder=10;scene.add(sphere)
  return sphere
 }
 
@@ -151,7 +151,16 @@ export function buildForest(scene){
   const p=pose(s,x),r=(.05+rnd()*.17)*(Math.abs(x)<6.5?.5:1)
   debris.push([vec(p.x,p.y,p.z),r,r*.6,r*1.4,i%2?0x514851:0x716574,rnd()*6])
  }
- batch(stone,stones);batch(stone,debris)
+ batch(stone,stones)
+ // Pebbles are only a few pixels wide. Keep their shading but omit their
+ // shadow-map draws, and cull stretches of road behind the chase camera.
+ const stretches=Array.from({length:18},()=>[])
+ for(const item of debris){
+  const [{x,z}]=item
+  const angle=Math.atan2(x,z)+pi
+  stretches[Math.floor(angle/(2*pi)*stretches.length)%stretches.length].push(item)
+ }
+ for(const items of stretches)if(items.length)batch(stone,items).castShadow=false
  for(let s=0;s<L;s+=12)for(const side of [-1,1]){
   if(side<0&&trailAt(s)&&Math.abs(trailAt(s).center(s)+8)<5)continue
   const p=pose(s,side*7.85),v=vec(p.x,p.y+.55,p.z)
@@ -222,13 +231,34 @@ export function buildForest(scene){
   m.count=0;m.frustumCulled=false;scene.add(m);return m
  })
  const falling=new Map()
+ // Keep a shared program alive for the first transition from instanced
+ // trees to individually animated, translucent trunks.
+ const fallingMaterial=forestMat.clone()
+ fallingMaterial.transparent=true
+ fallingMaterial.onBeforeCompile=cameraClearance
+ const prototype=new T.Mesh(batches[0].geometry,fallingMaterial)
+ prototype.visible=false
+ prototype.receiveShadow=prototype.castShadow=true
+ scene.add(prototype)
  for(const h of trees){
   const mesh=batches[rnd()<.54?1:0]
-  h.mesh=mesh;h.index=mesh.count++
+  h.mesh=mesh
   dummy.position.copy(h.p);dummy.rotation.set(0,rnd()*6,0)
   dummy.scale.set(h.r/.53,.86+rnd()*.45,h.r/.53)
   dummy.updateMatrix();h.matrix=dummy.matrix.clone()
-  mesh.setMatrixAt(h.index,h.matrix)
+ }
+ // Beyond 140 m the exponential fog obscures over 99.9% of the tree.
+ // Keep a margin for the crown, the camera and shadow casters on either side.
+ const treeAnchor=vec(Infinity,0,0)
+ function visibleTrees(position){
+  if(treeAnchor.distanceToSquared(position)<36)return
+  treeAnchor.copy(position)
+  for(const mesh of batches)mesh.count=0
+  for(const h of trees){
+   if(h.fall||Math.hypot(position.x-h.p.x,position.z-h.p.z)>155)continue
+   h.mesh.setMatrixAt(h.mesh.count++,h.matrix)
+  }
+  for(const mesh of batches)mesh.instanceMatrix.needsUpdate=true
  }
  const far=[]
  for(let i=0;i<1100;i++){
@@ -243,14 +273,14 @@ export function buildForest(scene){
    let f=falling.get(h)
    if(!h.fall){
     if(f){
-     h.mesh.setMatrixAt(h.index,h.matrix);h.mesh.instanceMatrix.needsUpdate=true
+     treeAnchor.x=Infinity
      scene.remove(f);f.material.dispose();falling.delete(h)
     }
     continue
    }
    if(!f){
-    h.mesh.setMatrixAt(h.index,new T.Matrix4().makeScale(0,0,0));h.mesh.instanceMatrix.needsUpdate=true
-    f=new T.Mesh(h.mesh.geometry,forestMat.clone());f.castShadow=f.receiveShadow=true;f.material.transparent=true
+    treeAnchor.x=Infinity
+    f=new T.Mesh(h.mesh.geometry,fallingMaterial.clone());f.castShadow=f.receiveShadow=true
     f.material.onBeforeCompile=cameraClearance
     h.matrix.decompose(f.position,f.quaternion,f.scale)
     f.userData.base=f.quaternion.clone();falling.set(h,f);scene.add(f)
@@ -488,6 +518,10 @@ export function buildForest(scene){
   }
  }
  return {clear,update,scatter,view(camera,c){
+  visibleTrees(camera.position)
+  for(const [actor,{group}] of cast){
+   if(!actor.cooldown)group.visible=group.position.distanceToSquared(camera.position)<140*140
+  }
   dome.position.copy(camera.position)
   for(const {bank,density} of mist){
    const distance=bank.position.distanceTo(camera.position)

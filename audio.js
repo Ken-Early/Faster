@@ -55,8 +55,12 @@ export class Sound {
   }
 
   update(speed, wet, boost, type, running, drift, air) {
-    if (!this.ctx) return;
+    if (this.ctx?.state !== 'running') return;
     const t = this.ctx.currentTime;
+    // Audio automation interpolates between targets, even on high refresh displays.
+    if (t < this.nextUpdate && running === this.running) return;
+    this.nextUpdate = t + 1/60;
+    this.running = running;
     const v = Math.min(1.2, Math.abs(speed || 0) / 32);
     const sled = type === 'bellows';
     const rpm = (sled ? 41 : 53) + v * (sled ? 53 : 85) + (boost ? 21 : 0);
@@ -74,7 +78,7 @@ export class Sound {
   }
 
   cue(name) {
-    if (!this.ctx || this.muted) return;
+    if (this.ctx?.state !== 'running' || this.muted) return;
     const t = this.ctx.currentTime;
     const play = (type, hz, endHz, duration, level, delay = 0) => {
       const start = t + delay;

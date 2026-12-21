@@ -170,16 +170,21 @@ function event(c,name,other,closing){
  }else if(text){c.message=text;c.until=time+1.15}
  if(['land','ready','boost','hit','lap','finish'].includes(name))sound.cue(name)
 }
+function label(el,text){
+ if(el.textContent!==text)el.textContent=text
+}
 function hud(c){
  const v=$('hud').children[0].children,s=wrap(c.distance)
- v[0].innerHTML='<b>'+c.place+'</b>/'+cars.length;v[1].innerHTML='LAP <b>'+c.lap+'</b>/3'
- v[2].innerHTML='<b>'+Math.round(Math.abs(c.v)*3.6)+'</b> <small>KM/H</small>'
- v[3].textContent=c.ready?(usingPad?'TURBO READY [A]':'TURBO READY [SHIFT]'):(c.drafting?'DRAFT + ':'TURBO  ')+Math.floor(c.turbo)+'%'
- v[7].textContent=c.saved+'s SAVED'
+ if(v[0].place!==c.place){v[0].place=c.place;v[0].innerHTML='<b>'+c.place+'</b>/'+cars.length}
+ if(v[1].lap!==c.lap){v[1].lap=c.lap;v[1].innerHTML='LAP <b>'+c.lap+'</b>/3'}
+ const speed=Math.round(Math.abs(c.v)*3.6)
+ if(v[2].speed!==speed){v[2].speed=speed;v[2].innerHTML='<b>'+speed+'</b> <small>KM/H</small>'}
+ label(v[3],c.ready?(usingPad?'TURBO READY [A]':'TURBO READY [SHIFT]'):(c.drafting?'DRAFT + ':'TURBO  ')+Math.floor(c.turbo)+'%')
+ label(v[7],c.saved+'s SAVED')
  const progress=(time-c.watchAt)/1.2
  v[8].hidden=!(progress>=0&&progress<1)
  if(!v[8].hidden){
-  v[8].textContent='−'+watchSeconds+'.00s'
+  label(v[8],'−'+watchSeconds+'.00s')
   const fly=clamp((progress-.52)/.48,0,1)**2
   v[8].style.left=(50-42*fly)+'%'
   v[8].style.top=(32-14*fly)+'%'
@@ -190,9 +195,9 @@ function hud(c){
  v[4].firstChild.style.width=c.turbo+'%'
  const chain=c.chain>1?'CHAIN '+c.chain+' · '+(1+.25*(c.chain-1))+'×':c.drifting?'DRIFT':''
  const jump=c.jumpLabel?'AIR '+Math.floor(c.jumpMeters)+' M'+(c.jumpGain>=1?' · +'+Math.floor(c.jumpGain)+'%':''):''
- v[4].dataset.bonus=jump||chain
+ if(v[4].dataset.bonus!==(jump||chain))v[4].dataset.bonus=jump||chain
  v[6].style.opacity=c.pulse>0?Math.min(.8,c.pulse*3):0
- v[5].textContent=c.offRoad?(c.wet?'SHALLOWS':'OFF TRACK')+'  /  '+'R'+' TO RETURN':c.finish?'FINISH  '+format(netTime(c)):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):''
+ label(v[5],c.offRoad?(c.wet?'SHALLOWS':'OFF TRACK')+'  /  '+'R'+' TO RETURN':c.finish?'FINISH  '+format(netTime(c)):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
  if(forest&&c.trail&&!c.finish&&!c.offRoad)v[5].textContent=c.trailPower?'SHORTCUT  //  POWERED':c.ready?'SHORTCUT  //  SHIFT TO BOOST':'DEEP MUD  //  BOOST NEEDED'
 }
 const obj=new T.Object3D()
@@ -384,7 +389,7 @@ function frame(now){
  }
  const count=time<0?Math.ceil(-time):time<.65?'GO!':''
  if(count!==previousCount){if(count)sound.cue(count==='GO!'?'go':'tick');previousCount=count}
- $('count').textContent=count
+ label($('count'),String(count))
  const humans=cars.filter(c=>c.human),first=humans.find(c=>c.finish)
  if(!racing&&first&&(cars.every(c=>c.finish)||time-Math.min(...humans.filter(h=>h.finish).map(h=>h.finish))>30))results()
  }
@@ -559,6 +564,7 @@ $('tweak').onclick=toggleTune
 $('closeTune').onclick=toggleTune
 for(const [key,label,min,max,inc] of [
  ['quality','Graphics 1 Low / 2 High / 3 Ultra',1,3,1],
+ ['nativeResolution','Force native resolution',0,1,1],
  ['exposure','Exposure',.5,2,.05],['reflections','Reflections',0,2,.05],['shadows','Shadow darkness',0,1,.05],
  ['bloom','Bloom',0,1.5,.05],['occlusion','Ambient occlusion',0,1,.05],['ink','Comic shading',0,1,.05],['roughness','Vehicle roughness',.4,2,.05],
  ['suspension','Suspension travel',0,2,.05],['grip','Lateral grip',1,9,.1],
@@ -576,7 +582,7 @@ for(const [key,label,min,max,inc] of [
  function update(){
   if(key in lighting.settings)lighting.settings[key]=Number(slider.value)
   else tune[key]=Number(slider.value)/factor
-  row.querySelector('output').value=key==='assist'?(tune.assist?'On':'Off'):slider.value
+  row.querySelector('output').value=key==='assist'||key==='nativeResolution'?(Number(slider.value)?'On':'Off'):slider.value
   save.textContent=saved===slider.value?'Saved':'Save'
  }
  slider.oninput=update

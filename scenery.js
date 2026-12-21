@@ -32,7 +32,7 @@ function backdrop(scene, rand) {
         #include <colorspace_fragment>
       }`
   }));
-  sky.renderOrder = -5;
+  sky.renderOrder = 10;
   scene.add(sky);
 
   // Scalloped cloud banks with a halftone underside.
@@ -59,7 +59,7 @@ function backdrop(scene, rand) {
     const cloud=new THREE.Mesh(new THREE.PlaneGeometry(w,w*.72),new THREE.MeshBasicMaterial({
       map:clouds[i%4],alphaTest:.4,fog:false,depthWrite:false
     }));
-    cloud.renderOrder=-4;
+    cloud.renderOrder=11;
     cloud.position.set(635*Math.sin(a),w*.15+rand()*58,635*Math.cos(a));
     cloud.lookAt(0,cloud.position.y,0);
     scene.add(cloud);
@@ -102,6 +102,7 @@ function backdrop(scene, rand) {
         #include <colorspace_fragment>
       }`
   }));
+  ocean.renderOrder=9;
   ocean.rotation.x=-Math.PI/2;
   ocean.position.y=-.6;
   scene.add(ocean);
