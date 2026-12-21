@@ -11,7 +11,7 @@ export function makeSuspension(type){
   world.addBody(body)
   return {x,z,body}
  })
- let last
+ let last,airPitch,airRoll
  return (c,dt)=>{
   const s=wrap(c.distance),x=lane(s,c.branch)+c.d
   const center=pose(s,x),base=center.y
@@ -56,9 +56,19 @@ export function makeSuspension(type){
   const roll=Math.atan(bank*Math.cos(pitch))
   if(c.air>0){
    const blend=clamp(c.air/.32,0,1)
-   return {y:base+c.air+(y-base)*(1-blend),pitch:pitch*(1-blend)+blend*clamp(c.vy*.027,-.27,.27),
-    roll:roll*(1-blend),travel:posts.map(()=>-.19*blend*amount)}
+   // Ease from the takeoff angle, halving the remaining tilt every 0.4 seconds.
+   const ease=1-2**(-dt/.4)
+   airPitch??=pitch
+   airRoll??=roll
+   airPitch+=(clamp(c.vy*.027,-.27,.27)-airPitch)*ease
+   airRoll*=1-ease
+   // Match the landing surface as the wheels approach it on descent.
+   const flight=c.vy<0?clamp(c.air/Math.max(.32,-c.vy*.12),0,1):1
+   return {y:base+c.air+(y-base)*(1-blend),pitch:pitch+(airPitch-pitch)*flight,
+    roll:roll+(airRoll-roll)*flight,travel:posts.map(()=>-.19*blend*amount)}
   }
+  airPitch=pitch
+  airRoll=roll
   const compression=.34*c.impact*Math.min(1.5,amount)
   const normalY=Math.cos(pitch)*Math.cos(roll)
   const travel=posts.map(p=>clamp((p.floor-y+compression+p.z*Math.tan(pitch)-p.x*bank)*normalY,-.62,.46))
