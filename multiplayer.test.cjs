@@ -49,7 +49,7 @@ async function run(){
  console.log(id,generated,await p.innerText('#ranking'))
  await p.fill('#racer',['Indigo','Marigold'][id])
  await p.evaluate(async()=>{
-  const {bearing,delta}=await import('faster/sim.js')
+  const {bearing,delta,tune}=await import('faster/sim.js')
   function drive(c,id){
 const s=c.distance, speed=id?26:29
 const k=delta(bearing(s+8,'main'),bearing(s,'main'))/8
@@ -57,7 +57,7 @@ const desired=k*c.v
 const slip=delta(bearing(s,'main')+c.yaw,c.travelHeading??bearing(s,'main'))
 const err=-.055*c.d-c.yaw+desired*.25+slip*.38
 const turn=Math.max(-1,Math.min(1,(desired+err*2.8)/1.8))
-return {gas:speed/(115/3.6),turn:Math.sign(turn)*Math.pow(Math.abs(turn),.66),reset:c.offRoad}
+return {gas:speed/(tune.base/3.6),turn:Math.sign(turn)*Math.pow(Math.abs(turn),.66),reset:c.offRoad}
 }
   Object.defineProperty(navigator,'getGamepads',{value:()=>{
    if(!window.car)return []

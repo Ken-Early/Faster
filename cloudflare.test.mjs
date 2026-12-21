@@ -1,6 +1,6 @@
 import WebSocket from 'ws'
 import assert from 'node:assert/strict'
-import {bearing,delta,selectForest} from './sim.js'
+import {bearing,delta,selectForest,tune} from './sim.js'
 import {rate,rating} from 'openskill'
 const base=process.argv[2]||'http://127.0.0.1:8790/faster'
 const origin=new URL(base).origin
@@ -34,7 +34,7 @@ function connect(name,token){
     const desired=delta(bearing(s+8,'main'),bearing(s,'main'))*c.v/8
     const slip=delta(bearing(s,'main')+c.yaw,c.travelHeading??bearing(s,'main'))
     const turn=(desired+(-.055*c.d-c.yaw+desired*.25+slip*.38)*2.8)/1.8
-    send({kind:'input',input:{gas:(seat?26:29)/(115/3.6),turn:Math.sign(turn)*Math.abs(turn)**.66,reset:c.offRoad}})
+    send({kind:'input',input:{gas:(seat?26:29)/(tune.base/3.6),turn:Math.sign(turn)*Math.abs(turn)**.66,reset:c.offRoad}})
    }
    if(m.kind==='end'){
     ws.close()

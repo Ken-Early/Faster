@@ -24,7 +24,7 @@ function environment(renderer,night){
 }
 
 export function graphics(renderer,scene,camera,sun){
- const settings={quality:2,nativeResolution:0,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:.66,roughness:1}
+ const settings={quality:2,nativeResolution:0,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:1.1,roughness:1}
  const skies=[],key=new T.Vector3(),right=new T.Vector3(),up=new T.Vector3()
  renderer.shadowMap.enabled=true
  renderer.shadowMap.type=T.PCFSoftShadowMap
@@ -50,22 +50,29 @@ export function graphics(renderer,scene,camera,sun){
   void main(){
    vec3 rgb=texture2D(imageMap,v).rgb;
    float z=depth(v),edge=0.,ao=0.;
-   if(z<110.){
+   if(z<180.&&(ink>0.||occlusion>0.)){
     for(int i=0;i<8;i++){
      float a=float(i)*.785398;
      vec2 d=vec2(cos(a),sin(a))*pixel;
-     float gap=depth(v+d*1.35)-z;
-     edge=max(edge,smoothstep(.018,.09,gap/z));
-     if(quality>1.){
+     if(ink>0.){
+      float gap=depth(v+d*(.75+ink)*max(1.,1./(pixel.y*1350.)))-z;
+      edge=max(edge,smoothstep(.022,.105,gap/z));
+     }
+     if(quality>1.&&occlusion>0.){
       float diff=z-depth(v+d*clamp(110./z,3.,19.));
       ao+=smoothstep(.03,.24,diff)*(1.-smoothstep(.38,1.4,diff));
      }
     }
     rgb*=1.-ao*.115*occlusion;
     float l=dot(rgb,vec3(.21,.72,.07));
-    float band=fract(sqrt(l)*6.);
-    rgb*=1.+ink*.19*(smoothstep(.4,.6,band)-band);
-    rgb=mix(rgb,vec3(.004,.003,.012),edge*ink*(1.-smoothstep(16.,65.,z)));
+    float band=fract(sqrt(max(l,0.))*5.);
+    rgb*=1.+min(ink,1.5)*.39*(smoothstep(.37,.63,band)-band);
+    // Rotated print screen in shaded midtones, fading into distant fog.
+    vec2 printUV=mat2(.866,.5,-.5,.866)*gl_FragCoord.xy*min(.2,pixel.y*240.);
+    float dots=1.-smoothstep(.12,.31,length(fract(printUV)-.5));
+    float shade=smoothstep(.01,.07,l)*(1.-smoothstep(.13,.46,l));
+    rgb*=1.-dots*shade*.24*min(ink,1.6)*(1.-smoothstep(36.,100.,z));
+    rgb=mix(rgb,vec3(.004,.003,.012),edge*min(ink,1.)*(1.-smoothstep(30.,mix(148.,82.,night),z)));
    }
    if(bloom>0.){
     vec3 glow=textureLod(imageMap,v,2.6).rgb*.6+textureLod(imageMap,v,4.3).rgb*.4;
@@ -73,7 +80,7 @@ export function graphics(renderer,scene,camera,sun){
    }
    rgb*=exposure;
    rgb=rgb*(1.+rgb*.18)/(1.+rgb*.75);
-   rgb=mix(vec3(dot(rgb,vec3(.21,.72,.07))),rgb,1.11);
+   rgb=mix(vec3(dot(rgb,vec3(.21,.72,.07))),rgb,1.11+.09*min(ink,1.));
    rgb*=1.-.32*dot(v-.5,v-.5);
    gl_FragColor=vec4(max(rgb,vec3(0.)),1.);
    #include <colorspace_fragment>

@@ -1,4 +1,4 @@
-export const tune={suspension:1,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:17,base:115,assist:0,sensitivity:1}
+export const tune={suspension:1,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:17,base:160,assist:0,sensitivity:1}
 export const watches=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
 export const watchSeconds=1
 export const netTime=c=>c.finish+(c.penalty||0)-c.saved

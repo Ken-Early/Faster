@@ -72,7 +72,8 @@ test('the first crest launches both machines at speed and lets them land',()=>{
   const c=create([type])[0]
   Object.assign(c,{distance:117,v:30,d:0})
   let peak=0,lands=0
-  for(let n=0;n<90;n++){
+  // Stop at touchdown so a subsequent bump cannot mask the first landing.
+  for(let n=0;n<150&&!lands;n++){
    tick([c],[{gas:1}],n*step,(_,event)=>{if(event==='land')lands++})
    peak=Math.max(peak,c.air)
    if(c.air)assert.equal(c.drift,0)
@@ -101,7 +102,7 @@ test('a rear impact damages both and throws the lighter bike harder',()=>{
 test('full damage costs exactly five percent of dry top speed',()=>{
  const speed=damage=>{
   const c=create(['spindle'])[0]
-  Object.assign(c,{damage,distance:1,v:31,d:0})
+  Object.assign(c,{damage,distance:1,v:tune.base/3.6-1,d:0})
   for(let i=0;i<50;i++)tick([c],[{gas:1}],i*step)
   return c.v
  }

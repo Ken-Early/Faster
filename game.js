@@ -566,7 +566,7 @@ for(const [key,label,min,max,inc] of [
  ['quality','Graphics 1 Low / 2 High / 3 Ultra',1,3,1],
  ['nativeResolution','Force native resolution',0,1,1],
  ['exposure','Exposure',.5,2,.05],['reflections','Reflections',0,2,.05],['shadows','Shadow darkness',0,1,.05],
- ['bloom','Bloom',0,1.5,.05],['occlusion','Ambient occlusion',0,1,.05],['ink','Comic shading',0,1,.05],['roughness','Vehicle roughness',.4,2,.05],
+ ['bloom','Bloom',0,1.5,.05],['occlusion','Ambient occlusion',0,1,.05],['ink','Comic lines',0,2.5,.05],['roughness','Vehicle roughness',.4,2,.05],
  ['suspension','Suspension travel',0,2,.05],['grip','Lateral grip',1,9,.1],
  ['sensitivity','Steering sensitivity (%)',25,200,5],
  ['speed','Drift speed (km/h)',18,108,1],['angle','Slip angle (°)',3,28,1],
