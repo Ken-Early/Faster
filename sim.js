@@ -1,7 +1,7 @@
 export const tune={suspension:1,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:17,base:115,assist:0,sensitivity:1}
 export const watches=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
 export const watchSeconds=1
-export const netTime=c=>c.finish-c.saved
+export const netTime=c=>c.finish+(c.penalty||0)-c.saved
 export let forest=false
 export let hazards=[]
 export let skeletons=[[78,-2],[215,3],[392,-3],[482,1],[588,4],[806,-2],[1019,2]].map(([s,x])=>({s,x,cooldown:0}))
@@ -211,7 +211,7 @@ export function create(types){
  distance:-(id<2?7:1),d:(id%2?1:-1)*3.3,v:0,yaw:0,slide:0,steer:0,
  chain:0,chainTime:0,driftTime:0,driftSide:0,airTurn:0,jumpMeters:0,jumpGain:0,jumpLabel:0,
  branch:'main',wet:false,flow:1,pulse:0,pressed:false,hit:0,clean:true,
- damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,saved:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
+ damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,saved:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
  }))
 }
 export function ai(c){
@@ -442,6 +442,14 @@ export function tick(cars,inputs,time,emit=()=>{}){
   }
  }
  c.offRoad=g.edge>0
+ const checkpoints=forest?[lap*L]:[(lap-1)*L+340,(lap-1)*L+660,lap*L]
+ if(ds>0&&c.offRoad)for(const checkpoint of checkpoints){
+  if(prev<checkpoint&&c.distance>=checkpoint){
+   c.penalty+=3
+   c.clean=false
+   emit(c,'penalty')
+  }
+ }
  if(c.offRoad)c.clean=false
  if(c.offRoad&&i.reset){
   c.d=0;c.slide=c.yaw=0;c.travelHeading=undefined;c.v=Math.max(0,c.v*.43);c.ghost=.75;c.pulse=0;c.offRoad=false;c.drifting=false;c.cam=undefined;emit(c,'reset')

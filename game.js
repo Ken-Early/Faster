@@ -112,7 +112,7 @@ function pause(){
 function results(){
  mode='results';document.body.className='';$('panel').hidden=false;$('hud').hidden=true
  $('heading').textContent=cars[0].place===1?'VICTORY':'FINISH'
- $('scores').innerHTML=[...cars].sort((a,b)=>a.place-b.place).map(c=>'<p class="'+(c.human?'you':'')+'"><span>'+c.place+' &nbsp; '+(c.human?'P'+(c.id+1):'CPU')+' · '+c.type.toUpperCase()+'</span><span>'+(c.finish&&c.saved?'<small>−'+c.saved+'s</small> &nbsp; ':'')+(c.finish?format(netTime(c)):'DNF')+'</span></p>').join('')+cars.filter(c=>c.human).map(c=>'<div class="info">P'+(c.id+1)+' · '+c.splits.map(s=>s.route+' '+s.time.toFixed(1)+'s').join(' / ')+'</div>').join('')
+ $('scores').innerHTML=[...cars].sort((a,b)=>a.place-b.place).map(c=>'<p class="'+(c.human?'you':'')+'"><span>'+c.place+' &nbsp; '+(c.human?'P'+(c.id+1):'CPU')+' · '+c.type.toUpperCase()+'</span><span>'+(c.finish&&c.saved?'<small>−'+c.saved+'s</small> &nbsp; ':'')+(c.finish&&c.penalty?'<small>+'+c.penalty+'s</small> &nbsp; ':'')+(c.finish?format(netTime(c)):'DNF')+'</span></p>').join('')+cars.filter(c=>c.human).map(c=>'<div class="info">P'+(c.id+1)+' · '+c.splits.map(s=>s.route+' '+s.time.toFixed(1)+'s').join(' / ')+'</div>').join('')
  $('again').textContent='Race again'
 }
 function format(n){return Math.floor(n/60)+':'+(n%60).toFixed(2).padStart(5,'0')}
@@ -162,7 +162,7 @@ function event(c,name,other,closing){
   return
  }
  if(c.id!==seat||c.finish&&name!=='finish')return
- const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
+ const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',penalty:'CHECKPOINT PENALTY  +3 SEC',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
  if(name==='watch'){
   c.watchAt=time
   sound.cue('watch')

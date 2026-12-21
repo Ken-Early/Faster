@@ -15,7 +15,7 @@ test('three laps in both seats with no duplicated split or finish',t=>{
  }
  assert.deepEqual(finishes.sort(),[0,1,2,3])
  assert.deepEqual(flows,[1,-1,1])
- for(const c of cars){assert.equal(c.splits.length,3);assert.ok(c.finish>0)}
+ for(const c of cars){assert.equal(c.splits.length,3);assert.ok(c.finish>0);assert.equal(c.penalty,0)}
 })
 test('branch handling and optional open-course recovery',()=>{
  for(const d of [-5,5]){
@@ -144,6 +144,7 @@ test('off-road finish crossing resets onto track before the finish line',()=>{
   tick([c],[{gas:1}],step,(_,event)=>events.push(event))
   assert.ok(events.includes('reset'))
   assert.equal(c.finish,0)
+  assert.equal(c.penalty,3)
   assert.equal(c.offRoad,false)
   assert.ok(c.distance<3*L)
   assert.ok(Math.abs(c.d)<1)
