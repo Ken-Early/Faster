@@ -5,7 +5,8 @@ import {DatabaseSync} from 'node:sqlite'
 import {mkdirSync,readFileSync} from 'node:fs'
 import {networkInterfaces} from 'node:os'
 import {WebSocketServer} from 'ws'
-import {rate,rating} from 'openskill'
+import {match,standings} from './ranked.mjs'
+import {rating} from 'openskill'
 
 const port=Number(process.env.PORT||8787),lan=process.argv.includes('--lan')
 const dir=new URL(process.env.FASTER_TEST_DB==='1'?'./.faster-data/test/':'./.faster-data/',import.meta.url)
@@ -47,22 +48,14 @@ function identity(p,m){
  send(p,{kind:'profile',token,profile:p.profile})
 }
 function finish(players,order){
- const ranks=players.map((_,i)=>order.indexOf(i)+1)
- const updated=rate(players.map(p=>[p.profile.skill]),{rank:ranks})
- const changes=players.map((p,i)=>{
-  let score=0
-  players.forEach((q,j)=>{
-   if(i!==j)score+=(ranks[i]<ranks[j]?1:0)-1/(1+10**((q.profile.elo-p.profile.elo)/400))
-  })
-  return Math.round(32*score/(players.length-1))
- })
+ const results=standings(players,order)
  db.exec('BEGIN')
  players.forEach((p,i)=>{
-  p.profile.elo+=changes[i];p.profile.skill=updated[i][0];p.profile.races++
+  p.profile=results[i].profile
   save(p)
  })
  db.exec('COMMIT')
- players.forEach((p,i)=>send(p,{kind:'end',order,change:changes[i],profile:p.profile}))
+ players.forEach((p,i)=>send(p,{kind:'end',order,change:results[i].change,profile:p.profile}))
 }
 function start(players){
  const roster=players.map(p=>({name:p.profile.name,type:p.type,elo:p.profile.elo,sensitivity:p.sensitivity}))
@@ -97,23 +90,7 @@ function start(players){
   release()
  })
 }
-function skillGap(p,q){
- const a=p.profile,b=q.profile
- return Math.abs(a.elo-b.elo)+Math.abs(a.skill.mu-b.skill.mu)*18
-}
-setInterval(()=>{
- const now=Date.now()
- for(const p of queue){
-  const waited=(now-p.since)/1000
-  const candidates=[...queue].filter(q=>p!==q&&p.forest===q.forest&&
-    (waited>=30||skillGap(p,q)<=120+waited*18))
-   .sort((a,b)=>skillGap(p,a)-skillGap(p,b)).slice(0,3)
-  if(!candidates.length)p.paired=0
-  else p.paired||=now
-  if(candidates.length===3||p.paired&&now-p.paired>=4000)start([p,...candidates])
-  else send(p,{kind:'waiting',count:1+candidates.length,seconds:Math.floor(waited)})
- }
-},500)
+setInterval(()=>match(queue,start,send),500)
 sockets.on('connection',(socket,req)=>{
  if(req.headers.origin&&req.headers.origin!=='null'&&!['http://'+req.headers.host,'https://'+req.headers.host].includes(req.headers.origin))return socket.close(1008)
  const p={socket,alive:true,local:['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)}

@@ -8,3 +8,6 @@ for(const name of ['sim','audio','vehicles','track','scenery','forest','suspensi
 const page=readFileSync('index.html','utf8').replace('vendor/display.ttf',data('vendor/display.ttf','font/ttf')).replace(/<script type="importmap">[\s\S]*<\/script>/,'<script type="importmap">'+JSON.stringify({imports})+'</script><script type="module">import "faster/game.js"</script>')
 const licenses=['vendor/LICENSE','vendor/CANNON-LICENSE','vendor/OFL.txt'].map(path=>readFileSync(path,'utf8')).join('\n')
 writeFileSync('Faster.html',page+'\n<!-- Third-party notices\n'+licenses+'\n-->')
+import {mkdirSync,copyFileSync} from 'node:fs'
+mkdirSync('dist',{recursive:true})
+copyFileSync('Faster.html','dist/Faster.html')

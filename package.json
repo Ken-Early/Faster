@@ -1,9 +1,17 @@
 {
-	"private": true,
-	"type": "module",
-	"scripts": {"start":"node server.mjs","build":"node build.mjs"},
-	"dependencies": {
-		"ws": "^8.23.4",
-		"openskill": "^5.0.1"
-	}
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "build": "node build.mjs",
+    "cf:dev": "wrangler d1 execute faster-racers --local --file=schema.sql && wrangler dev --port 8790",
+    "deploy": "wrangler d1 execute faster-racers --remote --file=schema.sql --yes && wrangler deploy"
+  },
+  "dependencies": {
+    "openskill": "^5.0.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
 }

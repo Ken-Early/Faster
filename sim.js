@@ -3,8 +3,8 @@ export const watches=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
 export const watchSeconds=1
 export const netTime=c=>c.finish-c.saved
 export let forest=false
-export const hazards=[]
-export const skeletons=[[78,-2],[215,3],[392,-3],[482,1],[588,4],[806,-2],[1019,2]].map(([s,x])=>({s,x,cooldown:0}))
+export let hazards=[]
+export let skeletons=[[78,-2],[215,3],[392,-3],[482,1],[588,4],[806,-2],[1019,2]].map(([s,x])=>({s,x,cooldown:0}))
 export const shortcuts=[{start:662,end:758},{start:859,end:990}]
 // Intersect each track cross-section with a straight line across the bend.
 function layTrail(path){
@@ -193,6 +193,15 @@ function forestContact(c,assisted,emit){
   }
   return
  }
+}
+// Durable Objects may share an isolate. Bind each race's mutable course
+// state before every synchronous simulation callback.
+export function raceCourse(enabled){
+ const trees=[],bones=skeletons.map(({s,x})=>({s,x,cooldown:0}))
+ function activate(){forest=enabled;hazards=trees;skeletons=bones}
+ activate()
+ selectForest(enabled)
+ return activate
 }
 export function create(types){
  for(const bones of skeletons)bones.cooldown=0

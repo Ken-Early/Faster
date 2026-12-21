@@ -14,7 +14,16 @@ Each race takes two to four people. The queue starts with nearby Elo and OpenSki
 
 Three laps, adjusted for collected stopwatches, decide the order. The race closes 30 seconds after the first finish or at six minutes. Unfinished drivers rank by distance behind finishers. Leaving during the countdown cancels the match. Leaving after the start forfeits the race. A lone remaining racer wins. Each driver starts at 1200 Elo. Pairwise Elo changes use K=32 averaged over opponents. OpenSkill tracks a skill estimate and uncertainty separately.
 
-The LAN launcher is intended for a trusted network. For internet matchmaking run **node server.mjs** on a shared host behind an HTTPS reverse proxy forwarding both / and the /race WebSocket to port 8787. Use the hosted page for secure WebSockets. No public service is bundled.
+Use the LAN launcher on trusted networks. For internet play, open [Faster](https://outplayed.io/faster) and choose Multiplayer. Both players must select the same course. The hosted game has its own ratings, separate from LAN profiles.
+
+## Cloudflare deployment
+
+The `faster` Worker serves the standalone bundle at `/faster` and `/faster/`. Only `dist/` is uploaded as static assets. The client connects to `wss://outplayed.io/faster/race`. The Lobby Durable Object reserves profiles, matches racers and forwards inputs to a Race Durable Object per match. Each race runs at 60 Hz and publishes snapshots at 30 Hz. D1 stores names and ratings under hashed racer tokens and commits results in a single batch. Deployments can interrupt live races. Reconnect to join a new one.
+
+- Install Node 24 and run `pnpm install --frozen-lockfile`. Run `pnpm run cf:dev` and open http://127.0.0.1:8790/faster. Local D1 data stays in `.wrangler/`.
+- Run `node cloudflare.test.mjs` in another terminal for a two-client Hollow Pines race with rating and reconnect checks. For a public smoke check, set the environment variable `PROBE=1` and run `node cloudflare.test.mjs https://outplayed.io/faster` to connect without entering matchmaking.
+- Workers Builds uses the root of Ken-Early/Faster on main, `pnpm run build` and `npx wrangler deploy`. Wrangler also runs the build for manual deployment. The existing D1 table is initialized from `schema.sql`. Apply future schema changes separately before releasing code that needs them.
+- To bootstrap another environment, create its D1 database and update the database ID, routes and Worker name in `wrangler.jsonc` before running `pnpm run deploy` with a Cloudflare login. Keep credentials outside the repository.
 
 ## Controls
 

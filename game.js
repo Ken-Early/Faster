@@ -405,7 +405,7 @@ function frame(now){
 let socket,profile,queued=false,racing=false,seat=0,roster=[],pending=false
 let lastInput='',sentAt=0,lastFrame=0,targets=[]
 const localFile=location.protocol==='file:'
-const endpoint=localFile?'ws://127.0.0.1:8787/race':(location.protocol==='https:'?'wss://':'ws://')+location.host+'/race'
+const endpoint=localFile?'ws://127.0.0.1:8787/race':(location.protocol==='https:'?'wss://':'ws://')+location.host+(/^\/faster(?:\/|$)/.test(location.pathname)?'/faster/race':'/race')
 const storeKey='faster.racer.'+endpoint
 const localHost=localFile||['127.0.0.1','localhost','[::1]'].includes(location.hostname)
 let secondSeat=false
@@ -526,7 +526,7 @@ function receiveFrame(m){
 }
 function networkFrame(controls,now){
  const data=JSON.stringify($('panel').hidden?controls:{})
- if(data!==lastInput||now-sentAt>100){
+ if((data!==lastInput&&now-sentAt>=15)||now-sentAt>100){
   lastInput=data;sentAt=now;send({kind:'input',input:JSON.parse(data)})
  }
  const t=clamp((now-lastFrame)/33,0,1)

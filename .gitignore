@@ -1,3 +1,7 @@
 node_modules/
 .pnpm-store/
 .faster-data/
+.wrangler/
+.dev.vars*
+.env*
+dist/
