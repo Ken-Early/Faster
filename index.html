@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FASTER — Breakwater Works</title>
+<style>
+@font-face{font-family:Race;src:url(vendor/display.ttf)}
+*{box-sizing:border-box}body{margin:0;background:#111523;color:#fff7dc;font:16px Arial,sans-serif;overflow:hidden;user-select:none;--acid:#f7fc22;--ink:#10121c}
+#game,main,.view,.overlay{position:absolute;inset:0;width:100%;height:100%}
+[hidden]{display:none!important}
+main{background:linear-gradient(90deg,#0a0f1bf7,#0d1221d9 25%,transparent 63%);display:flex;align-items:center;padding-left:6vw}
+main:before,.overlay:before{content:'';position:absolute;inset:0;background:radial-gradient(#090e1b 1px,transparent 1.5px) 0/5px 5px;mask-image:linear-gradient(90deg,black,transparent 45%);pointer-events:none}
+section{position:relative;width:min(415px,42vw);font-size:clamp(12px,1.9vh,18px)}
+h1,h2,p{margin:0}h1{font:clamp(60px,min(15vw,22vh),240px)/.92 Race;letter-spacing:-.047em;color:var(--acid);transform:rotate(-4deg);text-shadow:4px 5px #151321,7px 8px #f54a26;margin:0 0 .23em -.04em}
+h2{font:clamp(36px,7vh,105px)/1 Race;color:var(--acid)}
+.tag{font:1.35em Race;letter-spacing:.08em;text-transform:uppercase}
+.tag:before{content:'///';color:var(--acid);margin-right:.55em}
+button{border:0;cursor:pointer;font:1.43em Race;text-transform:uppercase;color:inherit;background:#151a29eb;padding:.28em .8em;transform:skew(-7deg);border-bottom:3px solid #686975}
+button:hover,button:focus-visible{color:#fff;outline:2px solid white}
+button.active,.start{background:var(--acid);color:var(--ink);border-color:#c69816}
+.row{display:flex;gap:.5em;margin:.6em 0}.row button{flex:1}
+.info{font-size:.95em;line-height:1.45;color:#ebe6dc;text-shadow:1px 1px 2px black}
+.start{font-size:2em;display:flex;justify-content:space-between;width:100%;margin:.65em 0 .45em}
+small{font:600 .52em Arial;align-self:center;letter-spacing:.04em}
+#sound{position:absolute;right:2vw;top:3vh;font-size:17px;z-index:4}
+body.playing #sound{display:none}
+.overlay{display:grid;place-items:center;background:#0a0e1bc9;text-align:center}
+.overlay section{width:min(90vw,490px)}
+.hud{position:absolute;inset:0;font:clamp(22px,4.5vh,64px)/1 Race;pointer-events:none}
+.view{overflow:hidden}
+.saved,.reward{position:absolute;background:var(--ink);color:#ffcf39;display:flex;align-items:center;gap:.18em;padding:.12em .52em .12em .12em;white-space:nowrap;box-shadow:3px 3px 0 #e95424}
+.saved{top:16%;left:2%;font-size:.62em;transform:skew(-7deg)}
+.reward{font-size:1.08em;border:2px solid #ffda48;box-shadow:5px 5px 0 #e95424,9px 9px 0 var(--ink)}
+.saved:before,.reward:before{content:'';width:2.15em;height:1.36em;background:var(--watch) center/cover no-repeat}
+.stamp{position:absolute;background:#10121df5;transform:skew(-9deg);padding:.18em .5em;box-shadow:3px 4px 0 #10121d88}
+.rank{left:2%;top:5%}.lap{right:2%;top:5%}.speed{left:2%;bottom:5%}.power{right:2%;bottom:5%;color:var(--acid)}
+b{font:1.45em/1 Race;color:var(--acid)}
+.meter{position:absolute;bottom:5%;left:32%;width:36%;height:8px;background:#151524ce;transform:skew(-12deg)}
+.meter[data-bonus]:not([data-bonus=""])::before{content:attr(data-bonus);position:absolute;bottom:15px;left:50%;transform:translateX(-50%) rotate(-2deg);white-space:nowrap;font-size:.68em;color:var(--acid);background:var(--ink);padding:.18em .52em;box-shadow:3px 3px #ff4929}
+.meter i{height:100%;display:block;background:var(--acid);transition:width .06s linear}.power{min-width:5.2em;text-align:right}
+.meter:after{content:'';position:absolute;inset:-3px 0;background:linear-gradient(90deg,transparent 16%,white 16% 17%,transparent 17% 31%,white 31% 32%,transparent 32% 61%,white 61% 62%,transparent 62% 76%,white 76% 77%,transparent 77%)}
+.notice{position:absolute;top:7%;left:50%;transform:translateX(-50%) skew(-6deg);color:var(--acid);background:var(--ink);font-size:.72em;padding:.3em .8em;text-align:center;white-space:nowrap}
+.streaks{position:absolute;inset:0;width:100%;height:100%;fill:#fffde6;opacity:0;pointer-events:none;mix-blend-mode:screen}.notice:empty{display:none}
+#count{position:absolute;top:39%;width:100%;text-align:center;font:21vh/.9 Race;color:var(--acid);text-shadow:5px 7px var(--ink);pointer-events:none}
+#scores{text-align:left;margin:1em 0}#scores p{display:flex;justify-content:space-between;border-bottom:1px solid #fff5;padding:.25em;font:1.45em Race}#scores .you{color:var(--acid)}
+@media(max-height:550px){section{font-size:11px}h1{font-size:14vh}.info{line-height:1.15}.start{margin:.3em 0}}
+
+#tweak{position:absolute;right:2vw;top:calc(3vh + 45px);font-size:17px}
+.playing #tweak{display:none}
+#debug{position:absolute;right:2vw;top:3vh;z-index:8;background:#121623f5;border-left:5px solid var(--acid);padding:20px;width:min(320px,95vw);max-height:93vh;overflow:auto}
+.setting{display:flex;align-items:center;gap:14px}.setting button{width:74px;color:var(--acid)}#debug label{flex:1;display:block;margin:9px 0;font-weight:bold;font-size:14px}
+#debug output,#closeTune{float:right;color:var(--acid)}
+#debug input{display:block;width:100%;accent-color:var(--acid)}
+#debug button{font-size:17px}
+#spindle,#bellows,#bike,#miata{padding-inline:.12em;min-width:0;font-size:min(1.32em,2.65vw)}
+#miata:not(.active){color:#ffadd8}
+#course button{font-size:1.17em;padding:.35em .15em}
+#course{margin-bottom:.3em}
+#course .active{color:var(--ink)}
+#identity{padding:.65em .85em;background:#10121de8;border-left:4px solid var(--acid);margin-top:.45em}
+#identity label{display:flex;align-items:center;gap:.65em;font:1.1em Race;text-transform:uppercase}
+#racer{min-width:0;flex:1;background:#fff7dc;color:#131420;border:0;padding:.32em;font:bold 1em Arial}
+#ranking{color:var(--acid);font:1.08em Race;letter-spacing:.04em;margin-top:.32em}
+#status{font-size:.92em;line-height:1.35;margin-top:.24em}
+main.ranked h1{font-size:min(13vh,11vw)}
+main.ranked .start{margin:.38em 0}
+main.ranked section{max-height:96vh;overflow:auto;padding:0 .6em}
+main.ranked #spec,main.ranked #keys{display:none}
+#opponents{position:absolute;right:2%;top:17%;text-align:right;font:.55em Race;background:#10121dcc;padding:.3em .6em;white-space:pre-line}
+#opponents:empty{display:none}
+button:disabled{opacity:.65;cursor:default}
+.padFocus{outline:4px solid white!important;outline-offset:-4px;box-shadow:inset 0 0 0 7px #e33}
+</style>
+<canvas id="game"></canvas>
+<div id="padHelp" hidden style="position:fixed;bottom:0;right:0;z-index:9;background:#121623;color:white;padding:4px 10px;pointer-events:none;font:bold 14px Arial"></div>
+<main id="menu">
+<section>
+<div class="tag">Choose course &nbsp; / &nbsp; 03 laps</div>
+<div id="course" class="row"><button id="pines">Hollow Pines</button><button id="port">Breakwater Works</button></div>
+<h1>FASTER</h1>
+<div class="row"><button id="solo" class="active">Solo</button><button id="online">Multiplayer</button></div>
+<div class="row"><button id="spindle" class="active">Spindle</button><button id="bellows">Bellows</button><button id="bike">Bike</button><button id="miata">Miata</button></div>
+<p class="info" id="spec">Turbine trike · Fast on pavement, precise in turns.</p>
+<div id="identity" hidden>
+<label>Racer name <input id="racer" maxlength="18" autocomplete="off" spellcheck="false"></label>
+<div id="ranking"></div><div id="status" role="status"></div>
+</div>
+<button class="start" id="start">Race now <small>ENTER &nbsp; ▶</small></button>
+<p class="info" id="keys"></p>
+</section>
+</main>
+<div id="hud" class="hud" hidden></div><div id="count"></div>
+<div class="overlay" id="panel" hidden><section>
+<h2 id="heading"></h2><div id="scores"></div>
+<button id="again" class="start"></button>
+<button id="exit">Back to dock</button>
+</section></div>
+<button id="sound">Sound on &nbsp; [M]</button>
+<button id="tweak">Debug [F2]</button>
+<aside id="debug" hidden><button id="closeTune">Close</button><div class="tag">Tuning</div><button id="defaults">Reset defaults</button></aside>
+<script type="importmap">{"imports":{"three":"./vendor/build/three.module.min.js","cannon-es":"./vendor/cannon-es.js","three/addons/":"./vendor/examples/jsm/"}}</script>
+<script type="module" src="./game.js"></script>
+</html>

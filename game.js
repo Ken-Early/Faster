@@ -1,0 +1,591 @@
+import {makeRoadLife} from './roadlife.js'
+import {buildForest} from './forest.js'
+import {hazards,skeletons,forest,selectForest,tune,ground,netTime,watchSeconds} from './sim.js'
+import * as T from 'three'
+import {makeVehicle} from './vehicles.js'
+import {scenery} from './scenery.js'
+import {buildTrack} from './track.js'
+import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L} from './sim.js'
+import {Sound} from './audio.js'
+import {makeSuspension} from './suspension.js'
+
+const $=id=>document.getElementById(id), canvas=$('game')
+const renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(60,1,.12,1500)
+scene.background=new T.Color(0x93dafa)
+scene.fog=new T.Fog(0xb7e7f9,145,570)
+const sun=new T.DirectionalLight(0xffedca,2.05)
+sun.position.set(-120,200,100)
+const skyLight=new T.HemisphereLight(0xfffaff,0xb2aac3,1.8)
+scene.add(sun,skyLight)
+const harbor=new T.Group(),woods=new T.Group()
+scene.add(harbor,woods)
+const ambient=scenery(harbor,{})
+await document.fonts.load('30px Race')
+const life=makeRoadLife(scene),options=['spindle','bellows','bike','miata']
+const track=buildTrack(harbor),sound=new Sound()
+let night,forestWatches
+const courseName=()=>forest?'Hollow Pines':'Breakwater Works'
+function chooseCourse(useForest){
+ selectForest(useForest)
+ if(forest&&!night){night=buildForest(woods);forestWatches=buildTrack(woods,true)}
+ harbor.visible=!forest;woods.visible=forest
+ scene.background.setHex(forest?0x07091a:0x93dafa)
+ scene.fog=forest?new T.FogExp2(0x1c2339,.021):new T.Fog(0xb7e7f9,145,570)
+ if(forest){
+  // Low moonlight rakes across trunks and leaves the road to the headlights.
+  sun.position.set(200,55,-24)
+  sun.color.setHex(0x93baff);sun.intensity=.86
+  skyLight.color.setHex(0x879ad9);skyLight.groundColor.setHex(0x423055);skyLight.intensity=.36
+ }else{
+  sun.position.set(-120,200,100)
+  sun.color.setHex(0xffedca);sun.intensity=2.05
+  skyLight.color.setHex(0xfffaff);skyLight.groundColor.setHex(0xb2aac3);skyLight.intensity=1.8
+ }
+ $('pines').classList.toggle('active',forest)
+ $('port').classList.toggle('active',!forest)
+ dock()
+}
+$('pines').onclick=()=>chooseCourse(true)
+$('port').onclick=()=>chooseCourse(false)
+// Use tapered ink strokes only during a thrust pulse.
+const streaks=Array.from({length:42},(_,i)=>{
+ const y=(i*79)%101,x=i%2?100:0,l=3+(i*17)%13
+ return '<polygon points="'+x+','+y+' '+x+','+(y+1.1)+' '+(x?100-l:l)+','+(y+(48-y)*l/50)+'"/>'
+}).join('')
+const keys=new Set(), vehicles=new Map(), suspensions=new Map()
+let mode='dock',ranked=false,types=['spindle'],cars,models,time=0,clock=0,last=0,acc=0,previousCount=0
+const colors=[0xff6308,0xff3376,0x3ed7ff,0xf5eeee]
+function model(id,type){
+ const key=id+type
+ if(!vehicles.has(key)){
+ const m=makeVehicle(type,type==='miata'?[0xff68ae,0xc18aff][id]:id===0&&type==='bellows'?0xd4ed17:colors[id])
+ const shadow=new T.Mesh(new T.CircleGeometry(1,20),new T.MeshBasicMaterial({color:0x091020,transparent:true,opacity:.68,depthWrite:false}))
+ shadow.rotation.x=-Math.PI/2;shadow.scale.set(type==='bike'?.63:1.35,2.06,1);shadow.position.y=.055;m.add(shadow);m.userData.shadow=shadow
+ const plume=new T.InstancedMesh(new T.OctahedronGeometry(1),new T.MeshBasicMaterial({color:0xe5fcff}),42)
+ plume.frustumCulled=false;m.add(plume);m.userData.plume=plume
+ vehicles.set(key,m);scene.add(m)
+ }
+ const m=vehicles.get(key);m.visible=true;return m
+}
+function setup(grid=types){
+ life.clear();night?.clear();suspensions.clear()
+ cars=create(grid).slice(0,racing?grid.length:4)
+ vehicles.forEach(m=>m.visible=false)
+ models=cars.map(c=>model(c.id,c.type))
+}
+function dock(){
+ mode='dock';setup()
+ $('exit').textContent='Back to dock'
+ $('menu').hidden=false;$('hud').hidden=$('panel').hidden=true;$('count').textContent=''
+ document.body.className=''
+ $('solo').classList.toggle('active',!ranked);$('online').classList.toggle('active',ranked)
+ for(const t of options)$(t).classList.toggle('active',types[0]===t)
+ $('spec').textContent=types[0]==='miata'?'Miata · Top down, rear drive, quick into corners.':types[0]==='spindle'?'Turbine trike · Fast on pavement, precise in turns.':types[0]==='bike'?'Motorcycle · Quick, narrow and light in a collision.':'Rescue hovercraft · Fast on water, wide drifting turns.'
+ $('identity').hidden=!ranked
+ $('menu').classList.toggle('ranked',ranked)
+ $('start').textContent=ranked?'Find match':'Race now'
+ $('keys').innerHTML='WASD or arrows · Space brake + drift · Shift boost<br>R recover · Esc pause · L release mouse'
+ if(ranked)connect()
+}
+function begin(){
+ if(ranked){if(mode==='results')dock();join();return}
+ launch(types)
+}
+function launch(grid){
+ clearPad()
+ sound.unlock();setup(grid);mode='grid';time=-3;previousCount=0;acc=0
+ $('menu').hidden=$('panel').hidden=true;$('hud').hidden=false;document.body.className='playing'
+ captureOnDrive=true
+ captureMouse()
+ $('hud').className='hud'
+ $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward"></div><div id="opponents"></div></div>').join('')
+}
+function pause(){
+ if(racing){showLeave();return}
+ if(mode==='paused'){mode=time<0?'grid':'race';$('panel').hidden=true;document.body.className='playing';return}
+ if(mode!=='race'&&mode!=='grid')return
+ mode='paused';keys.clear();document.body.className='';$('count').textContent=''
+ $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.':'Left · Seawall &nbsp; / &nbsp; Right · Channel<br>Following tide on laps 1 and 3. Opposing current on lap 2.')+'<br>Link drifts within 1.4s for up to 2× turbo gain.<br>Steer in the air · Earn turbo beyond 12 m.<br>Winged watches · 1 second off your final time.</div>'
+ $('again').textContent='Resume';$('panel').hidden=false
+}
+function results(){
+ mode='results';document.body.className='';$('panel').hidden=false;$('hud').hidden=true
+ $('heading').textContent=cars[0].place===1?'VICTORY':'FINISH'
+ $('scores').innerHTML=[...cars].sort((a,b)=>a.place-b.place).map(c=>'<p class="'+(c.human?'you':'')+'"><span>'+c.place+' &nbsp; '+(c.human?'P'+(c.id+1):'CPU')+' · '+c.type.toUpperCase()+'</span><span>'+(c.finish&&c.saved?'<small>−'+c.saved+'s</small> &nbsp; ':'')+(c.finish?format(netTime(c)):'DNF')+'</span></p>').join('')+cars.filter(c=>c.human).map(c=>'<div class="info">P'+(c.id+1)+' · '+c.splits.map(s=>s.route+' '+s.time.toFixed(1)+'s').join(' / ')+'</div>').join('')
+ $('again').textContent='Race again'
+}
+function format(n){return Math.floor(n/60)+':'+(n%60).toFixed(2).padStart(5,'0')}
+function toggleSound(){sound.unlock();sound.mute(!sound.muted);$('sound').textContent=(sound.muted?'Sound off':'Sound on')+'   [M]'}
+$('sound').onclick=toggleSound
+for(const id of ['solo','online',...options])$(id).onclick=()=>{
+ sound.unlock();sound.cue('select')
+ if(id==='solo'||id==='online'){
+  ranked=id==='online'
+  if(!ranked)disconnect()
+ }else types[0]=id
+ dock()
+}
+$('start').onclick=begin
+$('exit').onclick=()=>{if(racing){send({kind:'leave'});disconnect();racing=false;seat=0;ranked=false}dock()}
+$('again').onclick=()=>racing?showLeave():mode==='paused'?pause():begin()
+addEventListener('keydown',e=>{
+ if(e.target===$('racer')){if(e.code==='Enter'){e.preventDefault();$('racer').blur();begin()}return}
+ if(ranked&&(e.code==='Backquote'||e.code==='F2'))return
+ if(e.target.matches('#debug input')&&e.code.startsWith('Arrow'))return
+ if(e.code==='Enter'||e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault()
+ if(e.code==='Backquote'||e.code==='F2'){e.preventDefault();if(!e.repeat)toggleTune();return}
+ keys.add(e.code);if(e.repeat)return
+ if(e.code==='KeyL'){if(document.pointerLockElement)releaseMouse();else captureMouse()}
+ if(e.code==='Escape'||e.code==='KeyP')pause()
+ if(e.code==='KeyM')toggleSound()
+ if(e.code==='Enter'){if(mode==='dock'||mode==='results')begin();else if(mode==='paused')pause()}
+ if(mode==='dock'&&!queued&&['ArrowRight','ArrowLeft'].includes(e.code))$(options[(options.indexOf(types[0])+options.length+(e.code==='ArrowRight'?1:-1))%options.length]).click()
+})
+addEventListener('keyup',e=>keys.delete(e.code))
+addEventListener('blur',()=>{keys.clear();if(!racing&&(mode==='race'||mode==='grid'))pause()})
+addEventListener('gamepaddisconnected',()=>{if(!racing&&mode==='race')pause()})
+function input(pad){
+ const held=(a,b)=>keys.has(a)||keys.has(b)
+ const axis=pad?.axes[0]||0,btn=j=>pad?.buttons[j]?.value||0
+ return {turn:Math.abs(axis)>.13?axis:Number(held('KeyD','ArrowRight'))-Number(held('KeyA','ArrowLeft')),
+ gas:held('KeyW','ArrowUp')?1:btn(7),brake:held('KeyS','ArrowDown')?1:btn(6),drift:held('Space','Numpad0')||!!btn(2),boost:held('ShiftLeft','ShiftRight')||(!blockBoost&&btn(0)),reset:held('KeyR','Slash')||btn(3)}
+}
+function event(c,name,other,closing){
+ if(name==='bones'){
+  night.scatter(c,other)
+  if(c.id===seat)sound.cue('bones')
+  return
+ }
+ if(name==='collision'){
+  life.collision(c,other,closing,models)
+  return
+ }
+ if(c.id!==seat||c.finish&&name!=='finish')return
+ const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
+ if(name==='watch'){
+  c.watchAt=time
+  sound.cue('watch')
+ }else if(text){c.message=text;c.until=time+1.15}
+ if(['land','ready','boost','hit','lap','finish'].includes(name))sound.cue(name)
+}
+function hud(c){
+ const v=$('hud').children[0].children,s=wrap(c.distance)
+ v[0].innerHTML='<b>'+c.place+'</b>/'+cars.length;v[1].innerHTML='LAP <b>'+c.lap+'</b>/3'
+ v[2].innerHTML='<b>'+Math.round(Math.abs(c.v)*3.6)+'</b> <small>KM/H</small>'
+ v[3].textContent=c.ready?(usingPad?'TURBO READY [A]':'TURBO READY [SHIFT]'):(c.drafting?'DRAFT + ':'TURBO  ')+Math.floor(c.turbo)+'%'
+ v[7].textContent=c.saved+'s SAVED'
+ const progress=(time-c.watchAt)/1.2
+ v[8].hidden=!(progress>=0&&progress<1)
+ if(!v[8].hidden){
+  v[8].textContent='−'+watchSeconds+'.00s'
+  const fly=clamp((progress-.52)/.48,0,1)**2
+  v[8].style.left=(50-42*fly)+'%'
+  v[8].style.top=(32-14*fly)+'%'
+  v[8].style.opacity=1-fly
+  const scale=1+.35*Math.sin(Math.min(1,progress*5)*Math.PI)-fly*.55
+  v[8].style.transform='translate(-50%,-50%) rotate(-6deg) scale('+scale+')'
+ }
+ v[4].firstChild.style.width=c.turbo+'%'
+ const chain=c.chain>1?'CHAIN '+c.chain+' · '+(1+.25*(c.chain-1))+'×':c.drifting?'DRIFT':''
+ const jump=c.jumpLabel?'AIR '+Math.floor(c.jumpMeters)+' M'+(c.jumpGain>=1?' · +'+Math.floor(c.jumpGain)+'%':''):''
+ v[4].dataset.bonus=jump||chain
+ v[6].style.opacity=c.pulse>0?Math.min(.8,c.pulse*3):0
+ v[5].textContent=c.offRoad?(c.wet?'SHALLOWS':'OFF TRACK')+'  /  '+'R'+' TO RETURN':c.finish?'FINISH  '+format(netTime(c)):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):''
+ if(forest&&c.trail&&!c.finish&&!c.offRoad)v[5].textContent=c.trailPower?'SHORTCUT  //  POWERED':c.ready?'SHORTCUT  //  SHIFT TO BOOST':'DEEP MUD  //  BOOST NEEDED'
+}
+const obj=new T.Object3D()
+function updateModel(c,dt){
+ const m=models[c.id],s=wrap(c.distance),b=c.branch,d=lane(s,b)+c.d
+ const p=pose(s,d,b),q=pose(s+1,lane(s+1,b)+c.d,b)
+ const a=bearing(s,b)
+ if(!suspensions.has(c.id))suspensions.set(c.id,makeSuspension(c.type))
+ const ride=suspensions.get(c.id)(c,dt)
+ if(![ride.y,ride.pitch,ride.roll].every(Number.isFinite)){
+  suspensions.delete(c.id)
+  Object.assign(ride,{y:p.y,pitch:0,roll:0,travel:[0,0,0,0]})
+  console.error('Invalid suspension sample for racer',c.id)
+ }
+ m.position.set(p.x,ride.y+.045,p.z)
+ m.rotation.set(ride.pitch,-a-c.yaw-Math.PI/2,ride.roll,'YXZ')
+ m.userData.update(dt,c.v,c.steer,c.pulse>0,clock,ride.travel,c.frontAngle,c.power,c.fanBias)
+ m.userData.setLights(forest,c.braking,c.damage>=12)
+ life.damage(m,c,dt,ride.travel,clock)
+ const shadow=m.userData.shadow
+ shadow.position.set(0,ground(s,d).height-ride.y+.035,0).applyQuaternion(m.quaternion.clone().invert())
+ const normal=new T.Vector3(ground(s,d-1).height-ground(s,d+1).height,2,ground(s+1,d).height-ground(s-1,d).height).normalize()
+ normal.applyAxisAngle(new T.Vector3(0,1,0),-a-Math.PI/2).applyQuaternion(m.quaternion.clone().invert())
+ shadow.quaternion.setFromUnitVectors(new T.Vector3(0,0,1),normal)
+ shadow.material.opacity=.68/(1+c.air*.6)
+ const strength=Math.max(c.drift,c.skid*2)
+ const plume=m.userData.plume
+ plume.visible=!c.air&&(c.wet||strength>0)&&c.v>3
+ plume.count=2*Math.ceil(c.wet?12+9*strength:3+18*strength)
+ plume.material.color.setHex(c.wet?0xe5fcff:0xd8cbbb)
+ if(plume.visible){
+ for(let j=0;j<plume.count;j++){
+ const t=(clock*2+j*.317)%1,k=j%2?1:-1
+ obj.position.set(k*(1+t*(1+j%4*.3)),(c.wet?.13:.08+t*.7)+Math.sin(t*Math.PI)*(.22+j%6*.085),(c.wet?.45:1.25)+t*5)
+ obj.scale.set(.18*(1-t),.1,.28+t*.45);if(c.wet&&c.drifting){obj.position.x+=k*t*1.6*strength;obj.position.y+=t*.9*strength;obj.scale.multiplyScalar(1+.7*strength)}if(!c.wet){obj.position.z-=t*3*(1-strength);obj.position.x-=c.slide*t*.115;obj.scale.setScalar((.08+t*.36)*(.32+.85*strength))};obj.rotation.y=k*.37;obj.updateMatrix();plume.setMatrixAt(j,obj.matrix)
+ }plume.instanceMatrix.needsUpdate=true
+ }
+}
+function render(c,dt){
+ const w=innerWidth,h=innerHeight,y=0
+ const m=models[c.id],p=m.position,a=bearing(c.distance,c.branch)
+ const dest=a+c.yaw*((!racing&&tune.assist||c.finish) ? .48 : 1)
+ c.cam=c.cam===undefined?dest:c.cam+delta(dest,c.cam)*(1-Math.exp(-dt*10))
+ const angle=c.cam+(mode==='dock'?.57+.1*Math.sin(clock*.38):0)
+ const f=new T.Vector3(Math.cos(angle),0,Math.sin(angle)),r=new T.Vector3(-f.z,0,f.x)
+ const preview=mode==='dock'
+ camera.aspect=w/h;camera.fov=preview?43:59+(c.pulse?5:0)
+ camera.updateProjectionMatrix()
+ camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35)
+ const grade=clamp((pose(c.distance+5,lane(wrap(c.distance+5),c.branch)+c.d).y-pose(c.distance-5,lane(wrap(c.distance-5),c.branch)+c.d).y)/10,-.36,.36)
+ if(!preview){
+  camera.position.x+=Math.sin(clock*80)*c.hit*.44
+ }
+ const cameraHeight=preview?2.12:2.5
+ c.cameraY=c.cameraY===undefined?p.y+cameraHeight:
+   c.cameraY+(p.y+cameraHeight-c.cameraY)*(1-Math.exp(-dt*13))
+ camera.position.y=preview?c.cameraY:clamp(c.cameraY,p.y+cameraHeight-.35,p.y+cameraHeight+.35)+Math.cos(clock*66)*c.hit*.32
+ const look=p.clone().addScaledVector(f,preview?0:8)
+ if(preview)look.addScaledVector(r,-1.9)
+ // Keep the rear wheel in frame when the road climbs sharply ahead.
+ const climb=Math.max(0,m.rotation.x-.2)
+ look.y+=preview?.95:(-.68+grade*3)-climb*3.5
+ camera.lookAt(look)
+ if(forest){night.view(camera,c);forestWatches(clock,c)}else track(clock,c)
+ renderer.setViewport(0,y,w,h);renderer.setScissor(0,y,w,h);renderer.render(scene,camera)
+ if(mode==='race'||mode==='grid')hud(c)
+}
+function resize(){renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setSize(innerWidth,innerHeight,false)}
+addEventListener('resize',resize);resize();renderer.setScissorTest(true)
+function driving(){
+ return (mode==='grid'||mode==='race')&&$('panel').hidden&&$('debug').hidden
+}
+let captureOnDrive=false
+addEventListener('keydown',e=>{
+ if(captureOnDrive&&!e.repeat&&/^(Key[WASD]|Arrow)/.test(e.code))captureMouse()
+})
+function captureMouse(){
+ if(!driving()||document.pointerLockElement||navigator.userActivation?.isActive===false)return
+ captureOnDrive=false
+ try{$('game').requestPointerLock?.()?.catch(()=>{})}catch{}
+}
+function releaseMouse(){
+ captureOnDrive=false
+ if(document.pointerLockElement===$('game'))document.exitPointerLock()
+}
+addEventListener('click',e=>{if(!e.target.closest('button,input,aside'))captureMouse()})
+addEventListener('blur',releaseMouse)
+let previousButtons=[],lastDirection='',repeatAt=0,blockBoost=false,usingPad=false,padFocus,nameEdit
+function clearPad(){
+ if(nameEdit){$('racer').blur();nameEdit=null}
+ padFocus?.classList.remove('padFocus')
+ padFocus=null
+}
+function useKeyboard(){usingPad=false;clearPad()}
+addEventListener('pointerdown',useKeyboard)
+addEventListener('keydown',useKeyboard)
+function pollController(now){
+ const pad=Array.from(navigator.getGamepads?.()||[]).find(Boolean)
+ if(!pad){previousButtons=[];useKeyboard();return}
+ const buttons=pad.buttons.map(b=>b.pressed)
+ const pressed=i=>buttons[i]&&!previousButtons[i]
+ const x=buttons[14]?-1:buttons[15]?1:Math.abs(pad.axes[0])>.55?Math.sign(pad.axes[0]):0
+ const y=buttons[12]?-1:buttons[13]?1:Math.abs(pad.axes[1])>.55?Math.sign(pad.axes[1]):0
+ const direction=y?'v'+y:x?'h'+x:''
+ const move=direction&&(direction!==lastDirection||now>=repeatAt)
+ if(move)repeatAt=now+(direction===lastDirection?125:340)
+ lastDirection=direction
+ const confirm=pressed(0),back=pressed(1),start=pressed(9),tuning=pressed(8),erase=pressed(2)
+ if(move||buttons.some((b,i)=>b&&pressed(i)))usingPad=true
+ if(pressed(10))releaseMouse()
+ previousButtons=buttons
+ if(!buttons[0])blockBoost=false
+ if(nameEdit){
+  const field=$('racer'),letters=' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+  if(back||confirm||start||field.disabled){
+   if(back||!field.value.trim())field.value=nameEdit.before
+   clearPad();return
+  }
+  let pos=nameEdit.pos
+  if(move&&x)pos+=x
+  pos=Math.max(0,Math.min(17,field.value.length,pos))
+  if(move&&y){
+   const n=Math.max(0,letters.indexOf(field.value[pos]||' '))
+   field.value=field.value.slice(0,pos)+letters[(n-y+letters.length)%letters.length]+field.value.slice(pos+1)
+  }
+  if(erase){
+   pos=Math.max(0,Math.min(pos,field.value.length-1))
+   field.value=field.value.slice(0,pos)+field.value.slice(pos+1)
+  }
+  field.setSelectionRange(pos,pos+1);nameEdit.pos=pos
+  return
+ }
+ if(tuning&&!ranked)toggleTune()
+ else if(!debug.hidden&&(back||start))toggleTune()
+ else if(start||back&&!$('panel').hidden){
+  if(mode==='results'&&back)$('exit').click()
+  else if(mode==='dock'||mode==='results')begin()
+  else pause()
+ }else if(back&&mode==='dock'&&ranked)$(queued?'start':'solo').click()
+ else if(!driving()&&usingPad){
+  const rows=!debug.hidden?[$('closeTune'),$('defaults'),...debug.querySelectorAll('.setting')]:
+   !$('panel').hidden?[$('again'),$('exit'),$('sound'),$('tweak')]:
+   [...$('menu').querySelectorAll('.row'),$('identity'),$('start'),$('sound'),$('tweak')]
+  const visible=rows.map(row=>[...(row.matches('button')?[row]:row.querySelectorAll('button,input'))]
+   .filter(el=>!el.disabled&&el.getClientRects().length)).filter(row=>row.length)
+  let i=visible.findIndex(row=>row.includes(padFocus))
+  if(i<0)i=0
+  let row=visible[i],j=Math.max(0,row.indexOf(padFocus))
+  if(move&&y){
+   row=visible[(i+y+visible.length)%visible.length]
+   j=Math.min(j,row.length-1)
+  }else if(move&&x){
+   if(row[j].type==='range'){
+    row[j].stepUp(x);row[j].dispatchEvent(new Event('input'))
+   }else j=(j+x+row.length)%row.length
+  }
+  const item=row[j]
+  if(item!==padFocus){
+   clearPad();padFocus=item;item.classList.add('padFocus');item.scrollIntoView({block:'nearest'})
+  }
+  if(confirm){
+   blockBoost=true
+   if(item.id==='racer'){
+    nameEdit={before:item.value,pos:0};item.focus();item.setSelectionRange(0,1)
+   }else if(item.type==='range')row[1].click()
+   else item.click()
+  }
+ }
+ if(driving()){clearPad();return pad}
+}
+function frame(now){
+ const dt=Math.min(.1,(now-last)/1000);last=now
+ if(mode!=='paused')clock+=dt
+ const pad=pollController(now)
+ const help=$('padHelp')
+ help.hidden=!usingPad||driving()
+ if(!help.hidden){
+  const hint=nameEdit?'← → Cursor · ↑ ↓ Letter · X Delete · A Save · B Cancel':
+   !debug.hidden?'← → Adjust · A Save · B Close':'D-pad Navigate · A Select · B Back · Start Race / Resume'
+  if(help.textContent!==hint)help.textContent=hint
+ }
+ if(!driving())releaseMouse()
+ if(mode==='race'||mode==='grid'){
+ const controls=input(pad)
+ if(racing){
+  networkFrame(controls,now)
+ }else{
+ const inputs=[controls]
+ acc+=dt
+ while(acc>=step){
+ time+=step;acc-=step
+ if(time>=0){mode='race';tick(cars,inputs,time,event)}
+ }
+ }
+ const count=time<0?Math.ceil(-time):time<.65?'GO!':''
+ if(count!==previousCount){if(count)sound.cue(count==='GO!'?'go':'tick');previousCount=count}
+ $('count').textContent=count
+ const humans=cars.filter(c=>c.human),first=humans.find(c=>c.finish)
+ if(!racing&&first&&(cars.every(c=>c.finish)||time-Math.min(...humans.filter(h=>h.finish).map(h=>h.finish))>30))results()
+ }
+ const c=cars[seat]
+ const listener=c
+ sound.update(listener.v,listener.wet,listener.pulse>0,listener.type,mode==='race',listener.drift,listener.air)
+ if(!forest)ambient(clock)
+ for(const car of cars)updateModel(car,mode==='paused'?0:dt)
+ if(forest)night.update(cars,models,clock,mode==='race'?dt:0)
+ life.update(cars,mode==='race'?dt:0,clock,models,seat)
+ render(c,dt)
+ requestAnimationFrame(frame)
+}
+let socket,profile,queued=false,racing=false,seat=0,roster=[],pending=false
+let lastInput='',sentAt=0,lastFrame=0,targets=[]
+const localFile=location.protocol==='file:'
+const endpoint=localFile?'ws://127.0.0.1:8787/race':(location.protocol==='https:'?'wss://':'ws://')+location.host+'/race'
+const storeKey='faster.racer.'+endpoint
+const localHost=localFile||['127.0.0.1','localhost','[::1]'].includes(location.hostname)
+let secondSeat=false
+function stored(key,value){
+ try{
+  const slot=storeKey+(secondSeat?'.second':'')+key
+  if(value!==undefined)localStorage.setItem(slot,value)
+  return localStorage.getItem(slot)
+ }catch{return null}
+}
+function identify(){
+ // Reserve the primary identity before either tab receives its first response.
+ let token=stored('.token')
+ if(localHost&&!token){
+  token=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')
+  stored('.token',token)
+ }
+ send({kind:'hello',token,allowSecond:localHost&&!secondSeat})
+}
+function send(message){
+ if(socket?.readyState===1)socket.send(JSON.stringify(message))
+}
+function setQueue(on){
+ queued=on
+ for(const id of ['solo','online','racer','pines','port',...options])$(id).disabled=on
+ $('start').textContent=on?'Cancel search':'Find match'
+}
+function disconnect(){
+ const old=socket;socket=null;profile=null
+ if(secondSeat){secondSeat=false;$('racer').value=''}
+ old?.close();pending=false;setQueue(false)
+ $('tweak').hidden=false
+}
+function fail(message){
+ disconnect();racing=false;seat=0;ranked=true
+ dockAfterError=true;dock();dockAfterError=false
+ $('status').textContent=message
+ $('start').textContent='Reconnect'
+}
+let dockAfterError=false
+function ratingLine(p){
+ return 'Elo '+p.elo+'   ·   OpenSkill '+p.skill.mu.toFixed(1)+' ± '+p.skill.sigma.toFixed(1)+'   ·   '+p.races+(p.races===1?' race':' races')
+}
+function connect(){
+ $('debug').hidden=true;$('tweak').hidden=true
+ if(!$('racer').value){
+  const n=crypto.getRandomValues(new Uint32Array(1))[0]
+  $('racer').value=stored('.name')||['Ghost','Comet','Viper','Raven','Sparks'][n%5]+(100+n%900)
+ }
+ if(socket||dockAfterError)return
+ $('status').textContent='Connecting to matchmaking…'
+ const ws=socket=new WebSocket(endpoint)
+ ws.onopen=()=>{if(socket===ws)identify()}
+ ws.onclose=()=>{
+  if(socket!==ws)return
+  fail(localFile?'Start the multiplayer server with Play Multiplayer.cmd, then reconnect.':'Connection lost. Reconnect to search again.')
+ }
+ ws.onmessage=e=>{
+  if(socket!==ws)return
+  const m=JSON.parse(e.data)
+  if(m.kind==='error')return fail(m.message)
+  if(m.kind==='secondSeat'&&localHost&&!secondSeat){
+   const first=$('racer').value
+   secondSeat=true
+   $('racer').value=stored('.name')||first.slice(0,15)+' #2'
+   identify()
+   return
+  }
+  if(m.kind==='profile'){
+   profile=m.profile;stored('.token',m.token)
+   $('ranking').textContent=ratingLine(profile)
+   $('status').textContent=secondSeat?'Local racer 2 · Separate ranked profile':'Ranked · 2–4 racers · Same course · No bots'
+   if(pending){pending=false;join()}
+  }
+  if(m.kind==='waiting')$('status').textContent=m.count>1?m.count+' racers found · Starting soon…':'Finding racers on '+courseName()+' · '+m.seconds+'s'
+  if(m.kind==='cancelled'){setQueue(false);$('status').textContent='Search cancelled.'}
+  if(m.kind==='start'){
+   setQueue(false);racing=true;seat=m.id;roster=m.roster;targets=[]
+   lastInput='';lastFrame=performance.now();keys.clear();launch(roster.map(p=>p.type))
+   cars.forEach((c,i)=>{c.distance=-5;c.d=(i-(cars.length-1)/2)*3.3;c.place=i+1})
+   $('exit').textContent='Forfeit race'
+  }
+  if(m.kind==='state'&&racing)receiveFrame(m)
+  if(m.kind==='end'&&racing)rankedResults(m)
+ }
+}
+function join(){
+ if(queued){send({kind:'cancel'});return}
+ if(!profile){pending=true;connect();return}
+ const name=$('racer').value.trim()
+ if(!name){$('racer').focus();$('status').textContent='Choose a racer name first.';return}
+ stored('.name',name);sound.unlock();setQueue(true)
+ $('status').textContent='Searching on '+courseName()+'…'
+ send({kind:'join',name,type:types[0],forest,sensitivity:tune.sensitivity})
+}
+function showLeave(){
+ $('panel').hidden=!$('panel').hidden
+ keys.clear()
+ $('heading').textContent='RACE LIVE'
+ $('scores').textContent='The race continues. Leaving after the start counts as a forfeit.'
+ $('again').textContent='Keep racing'
+}
+function receiveFrame(m){
+ time=m.time;mode=time<0?'grid':'race'
+ lastFrame=performance.now()
+ targets=m.cars.map((state,i)=>{
+  const c=cars[i],start={distance:c.distance,d:c.d,yaw:c.yaw,air:c.air}
+  const snap=c.branch!==state.branch||Math.abs(c.d-state.d)>4||Math.abs(c.distance-state.distance)>6
+  Object.assign(c,state,{collected:new Set(state.collected)})
+  models[i].visible=!c.left
+  return {start:snap?state:start,state}
+ })
+ for(const [i,fall,dir] of m.trees)Object.assign(hazards[i],{fall,dir})
+ m.bones.forEach((v,i)=>skeletons[i].cooldown=v)
+ for(const [id,name,other,speed] of m.events)event(cars[id],name,name==='bones'?skeletons[other]:cars[other],speed)
+ $('opponents').textContent=[...cars].sort((a,b)=>a.place-b.place).map(c=>
+  (c.left?'OUT':c.place)+'  '+roster[c.id].name+(c.id===seat?'  ◀':'')).join('\n')
+}
+function networkFrame(controls,now){
+ const data=JSON.stringify($('panel').hidden?controls:{})
+ if(data!==lastInput||now-sentAt>100){
+  lastInput=data;sentAt=now;send({kind:'input',input:JSON.parse(data)})
+ }
+ const t=clamp((now-lastFrame)/33,0,1)
+ targets.forEach(({start,state},i)=>{
+  const c=cars[i]
+  for(const key of ['distance','d','air'])c[key]=start[key]+(state[key]-start[key])*t
+  c.yaw=start.yaw+delta(state.yaw,start.yaw)*t
+ })
+}
+function rankedResults(m){
+ profile=m.profile;mode='results';racing=false
+ $('panel').hidden=false;$('hud').hidden=true;$('count').textContent=''
+ $('heading').textContent=m.order[0]===seat?'VICTORY':'FINISH'
+ $('scores').replaceChildren()
+ for(const [j,id] of m.order.entries()){
+  const row=document.createElement('p'),name=document.createElement('span'),score=document.createElement('span')
+  if(id===seat)row.className='you'
+  name.textContent=(j+1)+'  '+roster[id].name
+  const c=cars[id]
+  score.textContent=c.left?'OUT':c.finish?format(netTime(c)):'DNF'
+  row.append(name,score);$('scores').append(row)
+ }
+ $('ranking').textContent=ratingLine(profile)
+ $('scores').append(ratingLine(profile)+'  ('+(m.change>=0?'+':'')+m.change+' Elo)')
+ $('again').textContent='Find another race';$('exit').textContent='Back to dock'
+ $('status').textContent='Ready to race again.'
+ seat=0
+}
+chooseCourse(true);requestAnimationFrame(frame)
+
+const debug=$('debug'),defaults={...tune}
+function toggleTune(){debug.hidden=!debug.hidden}
+$('tweak').onclick=toggleTune
+$('closeTune').onclick=toggleTune
+for(const [key,label,min,max,inc] of [
+ ['suspension','Suspension travel',0,2,.05],['grip','Lateral grip',1,9,.1],
+ ['sensitivity','Steering sensitivity (%)',25,200,5],
+ ['speed','Drift speed (km/h)',18,108,1],['angle','Slip angle (°)',3,28,1],
+ ['base','Base speed (km/h)',55,200,1],['assist','Auto-steer',0,1,1],['gravity','Gravity (m/s²)',10,30,1],['charge','Turbo gain',10,100,1],['water','Shallow speed (%)',25,95,1]]){
+ const factor=key==='water'||key==='sensitivity'?100:key==='speed'?3.6:1
+ const row=document.createElement('div')
+ row.className='setting'
+ row.innerHTML='<label>'+label+'<output></output><input type="range" min="'+min+'" max="'+max+'" step="'+inc+'"></label><button>Save</button>'
+ const slider=row.querySelector('input'),save=row.querySelector('button')
+ const storageKey='faster.tuning.'+key
+ let saved
+ try{saved=localStorage.getItem(storageKey)}catch{}
+ function update(){
+  tune[key]=Number(slider.value)/factor
+  row.querySelector('output').value=key==='assist'?(tune.assist?'On':'Off'):slider.value
+  save.textContent=saved===slider.value?'Saved':'Save'
+ }
+ slider.oninput=update
+ save.setAttribute('aria-label','Save '+label)
+ save.onclick=()=>{
+  try{localStorage.setItem(storageKey,slider.value);saved=slider.value;update()}
+  catch{save.textContent='Blocked'}
+ }
+ $('defaults').addEventListener('click',()=>{slider.value=defaults[key]*factor;update()})
+ slider.value=saved??defaults[key]*factor
+ update();debug.insertBefore(row,$('defaults'))
+}
