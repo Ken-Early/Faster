@@ -1,17 +1,21 @@
 import * as C from 'cannon-es'
-import {tune,ground,lane,wrap,clamp,pose,bearing} from './sim.js'
+import {tune,ground,lane,wrap,clamp,pose,bearing,forest,L} from './sim.js'
 
 // Vertical suspension at each contact. The arcade controller supplies planar motion.
 export function makeSuspension(type){
  const world=new C.World(),hover=type==='bellows'
  const rearWidth=type==='bike'?0:type==='miata'?.82:.984,frontWidth=hover||type==='miata'?rearWidth:0
  const nose=frontWidth?1.21:1.63
+ const miata=type==='miata'
+ const rideLift=miata?.16:0
+ const maxCompression=miata?.09:hover?.46:.24
+ const maxExtension=.62
  const posts=[[-rearWidth,1.21],[rearWidth,1.21],[-frontWidth,-nose],[frontWidth,-nose]].map(([x,z])=>{
   const body=new C.Body({mass:1,linearDamping:0})
   world.addBody(body)
   return {x,z,body}
  })
- let last,airPitch,airRoll
+ let last,airPitch,airRoll,groundPitch,groundRoll
  return (c,dt)=>{
   const s=wrap(c.distance),x=lane(s,c.branch)+c.d
   const center=pose(s,x),base=center.y
@@ -21,12 +25,16 @@ export function makeSuspension(type){
   const heading=bearing(s,c.branch)+c.yaw-center.a
   const sin=Math.sin(heading),cos=Math.cos(heading)
   const amount=hover?.35:tune.suspension
+  const reset=last===undefined||Math.abs(wrap(c.distance-last+L/2)-L/2)>5||c.ghost>.73
+  let nearEdge=false
   for(const p of posts){
    const u=p.x*cos-p.z*sin
    const v=(-p.x*sin-p.z*cos)/scale
-   p.floor=ground(s+v,x+u).height
+   const contact=ground(s+v,x+u)
+   p.floor=contact.height
+   nearEdge ||= contact.edge>-.65
    const y=p.body.position
-   if(last===undefined||Math.abs(c.distance-last)>5||c.ghost>.73||!amount){
+   if(reset||!amount){
     y.y=p.floor;p.body.velocity.y=0
    }
   }
@@ -50,10 +58,20 @@ export function makeSuspension(type){
   const [rl,rr,fl,fr]=posts.map(p=>p.floor),front=(fl+fr)/2,rear=(rl+rr)/2
   const [a,b,d,e]=posts.map(p=>p.body.position.y)
   const bounce=((a+b)*nose+(d+e)*1.21)/(2*(nose+1.21))-base
-  const y=base+clamp(bounce,-.48,.65)
-  const pitch=Math.atan2(front-rear,nose+1.21)
-  const bank=rearWidth?(rr-rl+fr-fl)/(2*(rearWidth+frontWidth)):0
-  const roll=Math.atan(bank*Math.cos(pitch))
+  const y=base+rideLift+clamp(bounce*(miata?1.3:1),-.48,.65)
+  const contactPitch=Math.atan2(front-rear,nose+1.21)
+  const contactBank=rearWidth?(rr-rl+fr-fl)/(2*(rearWidth+frontWidth)):0
+  const contactRoll=Math.atan(contactBank*Math.cos(contactPitch))
+  // Limit how quickly a wheel dropping over the edge can tip the chassis.
+  if(reset||forest||hover){
+   groundPitch=contactPitch;groundRoll=contactRoll
+  }else{
+   const rate=nearEdge?1.8:8
+   groundPitch+=clamp(contactPitch-groundPitch,-rate*dt,rate*dt)
+   groundRoll+=clamp(contactRoll-groundRoll,-rate*dt,rate*dt)
+  }
+  const pitch=groundPitch,roll=groundRoll
+  const bank=Math.tan(roll)/Math.cos(pitch)
   if(c.air>0){
    const blend=clamp(c.air/.32,0,1)
    // Ease from the takeoff angle, halving the remaining tilt every 0.4 seconds.
@@ -64,15 +82,18 @@ export function makeSuspension(type){
    airRoll*=1-ease
    // Match the landing surface as the wheels approach it on descent.
    const flight=c.vy<0?clamp(c.air/Math.max(.32,-c.vy*.12),0,1):1
-   return {y:base+c.air+(y-base)*(1-blend),pitch:pitch+(airPitch-pitch)*flight,
-    roll:roll+(airRoll-roll)*flight,travel:posts.map(()=>-.19*blend*amount)}
+   return {y:base+c.air+rideLift+(y-base-rideLift)*(1-blend),pitch:pitch+(airPitch-pitch)*flight,
+    roll:roll+(airRoll-roll)*flight,travel:posts.map(()=>Math.max(-maxExtension,-rideLift-.19*blend*amount))}
   }
   airPitch=pitch
   airRoll=roll
-  const compression=.34*c.impact*Math.min(1.5,amount)
+  const compression=(miata?.46:.34)*c.impact*Math.min(1.5,amount)
   const normalY=Math.cos(pitch)*Math.cos(roll)
-  const travel=posts.map(p=>clamp((p.floor-y+compression+p.z*Math.tan(pitch)-p.x*bank)*normalY,-.62,.46))
-  return {y:y-compression,pitch,roll,travel}
+  const requested=posts.map(p=>(p.floor-y+compression+p.z*Math.tan(pitch)-p.x*bank)*normalY)
+  // The bump stop raises the chassis so the compressed tire can stay at contact height.
+  const stop=hover?0:Math.max(0,Math.max(...requested)-maxCompression)
+  const travel=requested.map(value=>clamp(value-stop,-maxExtension,maxCompression))
+  return {y:y-compression+stop/Math.max(.1,normalY),pitch,roll,travel}
  }
 }
 

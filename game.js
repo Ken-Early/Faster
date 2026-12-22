@@ -1,12 +1,12 @@
 import {graphics} from './lighting.js'
 import {makeRoadLife} from './roadlife.js'
 import {buildForest} from './forest.js'
-import {hazards,skeletons,forest,selectForest,tune,ground,netTime,watchSeconds} from './sim.js'
+import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel} from './sim.js'
 import * as T from 'three'
 import {makeVehicle} from './vehicles.js'
 import {scenery} from './scenery.js'
 import {buildTrack} from './track.js'
-import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L} from './sim.js'
+import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L,maxVehicleDamage} from './sim.js'
 import {Sound} from './audio.js'
 import {makeSuspension} from './suspension.js'
 
@@ -26,11 +26,11 @@ const ambient=scenery(harbor,{})
 await document.fonts.load('30px Race')
 const life=makeRoadLife(scene),options=['spindle','bellows','bike','miata']
 const track=buildTrack(harbor),sound=new Sound()
-let night,forestWatches
+let night,forestBadges
 const courseName=()=>forest?'Hollow Pines':'Breakwater Works'
 function chooseCourse(useForest){
  selectForest(useForest)
- if(forest&&!night){night=buildForest(woods);forestWatches=buildTrack(woods,true)}
+ if(forest&&!night){night=buildForest(woods);forestBadges=buildTrack(woods,true)}
  harbor.visible=!forest;woods.visible=forest
  scene.background.setHex(forest?0x07091a:0x93dafa)
  scene.fog=forest?new T.FogExp2(0x1c2339,.021):new T.Fog(0xb7e7f9,145,570)
@@ -51,14 +51,17 @@ function chooseCourse(useForest){
 }
 $('pines').onclick=()=>chooseCourse(true)
 $('port').onclick=()=>chooseCourse(false)
-// Use tapered ink strokes only during a thrust pulse.
-const streaks=Array.from({length:42},(_,i)=>{
- const y=(i*79)%101,x=i%2?100:0,l=3+(i*17)%13
- return '<polygon points="'+x+','+y+' '+x+','+(y+1.1)+' '+(x?100-l:l)+','+(y+(48-y)*l/50)+'"/>'
+// Bundle long pen strokes around the chase camera's vanishing point.
+const streaks=Array.from({length:48},(_,i)=>{
+ const side=i%2?1:-1,x=50+side*(i%6<2?15+i*13%34:52)
+ const y=i%4<2?-3:103,k=.13+(i*17%23)/100
+ const endX=x+(50-x)*k,endY=y+(42-y)*k
+ return `<path d="M${x} ${y}l1.1 0L${endX} ${endY}Z M${x-1} ${y}l.32 0L${endX-1.8} ${endY}Z"/>`
 }).join('')
 const keys=new Set(), vehicles=new Map(), suspensions=new Map()
 let mode='dock',ranked=false,types=['spindle'],cars,models,time=0,clock=0,last=0,acc=0,previousCount=0
 const colors=[0xff6308,0xff3376,0x3ed7ff,0xf5eeee]
+const resetDropDuration=.22
 function model(id,type){
  const key=id+type
  if(!vehicles.has(key)){
@@ -100,21 +103,51 @@ function launch(grid){
  captureOnDrive=true
  captureMouse()
  $('hud').className='hud'
- $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward"></div><div id="opponents"></div></div>').join('')
+ $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward"></div><div class="reset-toast">Reset!</div><div id="opponents"></div><div class="checkpoint-alert" role="status" hidden><strong>Checkpoint missed</strong><span>Stay on track · −'+checkpointPenalty+' pts</span></div></div>').join('')
+ const meter=$('hud').querySelector('.meter')
+ meter.insertAdjacentHTML('beforeend',[20,40,60,80].map(n=>`<span style="bottom:${n}%"></span>`).join('')+'<em></em>')
+ meter.parentElement.insertAdjacentHTML('beforeend','<div class="slipstream" hidden><strong>Slipstream</strong><span>Turbo charging</span></div>')
 }
 function pause(){
  if(racing){showLeave();return}
  if(mode==='paused'){mode=time<0?'grid':'race';$('panel').hidden=true;document.body.className='playing';return}
  if(mode!=='race'&&mode!=='grid')return
  mode='paused';keys.clear();document.body.className='';$('count').textContent=''
- $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.':'Left · Seawall &nbsp; / &nbsp; Right · Channel<br>Following tide on laps 1 and 3. Opposing current on lap 2.')+'<br>Link drifts within 1.4s for up to 2× turbo gain.<br>Steer in the air · Earn turbo beyond 12 m.<br>Winged watches · 1 second off your final time.</div>'
+ $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.':'Left · Seawall &nbsp; / &nbsp; Right · Channel<br>Following tide on laps 1 and 3. Opposing current on lap 2.')+'<br>Link drifts within 1.4s for up to 2× turbo gain.<br>Steer in the air · Earn turbo beyond 12 m.<br>Gold stars · +150 points. Missed checkpoints · −100 points.</div>'
  $('again').textContent='Resume';$('panel').hidden=false
 }
 function results(){
  mode='results';document.body.className='';$('panel').hidden=false;$('hud').hidden=true
- $('heading').textContent=cars[0].place===1?'VICTORY':'FINISH'
- $('scores').innerHTML=[...cars].sort((a,b)=>a.place-b.place).map(c=>'<p class="'+(c.human?'you':'')+'"><span>'+c.place+' &nbsp; '+(c.human?'P'+(c.id+1):'CPU')+' · '+c.type.toUpperCase()+'</span><span>'+(c.finish&&c.saved?'<small>−'+c.saved+'s</small> &nbsp; ':'')+(c.finish&&c.penalty?'<small>+'+c.penalty+'s</small> &nbsp; ':'')+(c.finish?format(netTime(c)):'DNF')+'</span></p>').join('')+cars.filter(c=>c.human).map(c=>'<div class="info">P'+(c.id+1)+' · '+c.splits.map(s=>s.route+' '+s.time.toFixed(1)+'s').join(' / ')+'</div>').join('')
+ const order=[...cars].sort(compareResults)
+ $('heading').textContent=order[0].id===seat?'VICTORY':'FINISH'
+ showFinishRows(order,c=>c.human?'P'+(c.id+1):'CPU · '+c.type.toUpperCase())
+ for(const c of cars.filter(racer=>racer.human&&racer.splits.length)){
+  const splits=document.createElement('div')
+  splits.className='info'
+  splits.textContent='P'+(c.id+1)+' · '+c.splits.map(s=>s.route+' '+s.time.toFixed(1)+'s').join(' / ')
+  $('scores').append(splits)
+ }
  $('again').textContent='Race again'
+}
+function showFinishRows(order,racerName){
+ const scores=$('scores')
+ scores.replaceChildren()
+ function row(values,style){
+  const line=document.createElement('p')
+  line.className='finish-row '+style
+  for(const value of values){
+   const cell=document.createElement('span')
+   cell.textContent=value
+   line.append(cell)
+  }
+  scores.append(line)
+ }
+ row(['Racer','Time','Score'],'finish-labels')
+ order.forEach((c,index)=>row([
+  (index+1)+'  '+racerName(c),
+  c.left?'OUT':c.finish?format(c.finish):'DNF',
+  raceScore(c).toLocaleString()
+ ],c.id===seat?'you':''))
 }
 function format(n){return Math.floor(n/60)+':'+(n%60).toFixed(2).padStart(5,'0')}
 function toggleSound(){sound.unlock();sound.mute(!sound.muted);$('sound').textContent=(sound.muted?'Sound off':'Sound on')+'   [M]'}
@@ -153,6 +186,7 @@ function input(pad){
  gas:held('KeyW','ArrowUp')?1:btn(7),brake:held('KeyS','ArrowDown')?1:btn(6),drift:held('Space','Numpad0')||!!btn(2),boost:held('ShiftLeft','ShiftRight')||(!blockBoost&&btn(0)),reset:held('KeyR','Slash')||btn(3)}
 }
 function event(c,name,other,closing){
+ if(name==='land'&&closing>=.5)life.landingDust(c,closing)
  if(name==='bones'){
   night.scatter(c,other)
   if(c.id===seat)sound.cue('bones')
@@ -163,10 +197,22 @@ function event(c,name,other,closing){
   return
  }
  if(c.id!==seat||c.finish&&name!=='finish')return
- const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,reset:'BACK ON TRACK',penalty:'CHECKPOINT PENALTY  +1 SEC',fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
- if(name==='watch'){
-  c.watchAt=time
-  sound.cue('watch')
+ if(name==='reset'){
+  c.resetDropUntil=clock+resetDropDuration
+  c.cameraY=undefined
+  const notice=$('hud').querySelector('.reset-toast')
+  if(notice){
+   notice.getAnimations().forEach(animation=>animation.cancel())
+   notice.animate([{opacity:1},{opacity:0}],{duration:230,iterations:3,easing:'steps(1, end)'})
+  }
+ }
+ const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
+ if(name==='badge'){
+  c.badgeAt=time
+  sound.cue('badge')
+ }else if(name==='penalty'){
+  c.checkpointAlertUntil=clock+2.4
+  sound.cue('penalty')
  }else if(text){c.message=text;c.until=time+1.15}
  if(['land','ready','boost','hit','lap','finish'].includes(name))sound.cue(name)
 }
@@ -175,16 +221,20 @@ function label(el,text){
 }
 function hud(c){
  const v=$('hud').children[0].children,s=wrap(c.distance)
+ v[11].hidden=!(clock<c.checkpointAlertUntil)
  if(v[0].place!==c.place){v[0].place=c.place;v[0].innerHTML='<b>'+c.place+'</b>/'+cars.length}
  if(v[1].lap!==c.lap){v[1].lap=c.lap;v[1].innerHTML='LAP <b>'+c.lap+'</b>/3'}
  const speed=Math.round(Math.abs(c.v)*3.6)
  if(v[2].speed!==speed){v[2].speed=speed;v[2].innerHTML='<b>'+speed+'</b> <small>KM/H</small>'}
- label(v[3],c.ready?(usingPad?'TURBO READY [A]':'TURBO READY [SHIFT]'):(c.drafting?'DRAFT + ':'TURBO  ')+Math.floor(c.turbo)+'%')
- label(v[7],c.saved+'s SAVED')
- const progress=(time-c.watchAt)/1.2
+ label(v[3],c.ready?(usingPad?'READY [A]':'READY [SHIFT]'):Math.floor(c.turbo)+'%')
+ v[3].dataset.ready=String(c.ready)
+ const slipstream=c.drafting&&c.turbo<100&&!c.finish
+ v[12].hidden=!slipstream
+ label(v[7],(c.points-c.penalty).toLocaleString()+' PTS')
+ const progress=(time-c.badgeAt)/1.2
  v[8].hidden=!(progress>=0&&progress<1)
  if(!v[8].hidden){
-  label(v[8],'−'+watchSeconds+'.00s')
+  label(v[8],'+'+badgePoints+' PTS')
   const fly=clamp((progress-.52)/.48,0,1)**2
   v[8].style.left=(50-42*fly)+'%'
   v[8].style.top=(32-14*fly)+'%'
@@ -192,17 +242,25 @@ function hud(c){
   const scale=1+.35*Math.sin(Math.min(1,progress*5)*Math.PI)-fly*.55
   v[8].style.transform='translate(-50%,-50%) rotate(-6deg) scale('+scale+')'
  }
- v[4].firstChild.style.width=c.turbo+'%'
+ v[4].firstChild.style.height=c.turbo+'%'
+ v[4].dataset.drafting=String(slipstream)
+ for(let j=1;j<=4;j++)v[4].children[j].classList.toggle('charged',c.turbo>=20*j)
  const chain=c.chain>1?'CHAIN '+c.chain+' · '+(1+.25*(c.chain-1))+'×':c.drifting?'DRIFT':''
  const jump=c.jumpLabel?'AIR '+Math.floor(c.jumpMeters)+' M'+(c.jumpGain>=1?' · +'+Math.floor(c.jumpGain)+'%':''):''
  if(v[4].dataset.bonus!==(jump||chain))v[4].dataset.bonus=jump||chain
- v[6].style.opacity=c.pulse>0?Math.min(.8,c.pulse*3):0
- label(v[5],c.offRoad?(c.wet?'SHALLOWS':'OFF TRACK')+'  /  '+'R'+' TO RETURN':c.finish?'FINISH  '+format(netTime(c)):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
+ const rush=clamp((c.v-20)/27,0,1)
+ v[6].style.opacity=Math.max(rush*.68,Math.min(.95,c.pulse*4))
+ v[6].style.fill=forest?'#b4cbff':'#07050c'
+ const deep=c.offRoad&&c.wet&&!forest&&seaLevel-ground(s,lane(s,c.branch)+c.d).height>.75
+ const terrainLabel=deep?'DEEP WATER':c.wet?'SHALLOWS':'OFF TRACK'
+ label(v[5],c.offRoad?terrainLabel+'  /  R TO RETURN':c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
  if(forest&&c.trail&&!c.finish&&!c.offRoad)v[5].textContent=c.trailPower?'SHORTCUT  //  POWERED':c.ready?'SHORTCUT  //  SHIFT TO BOOST':'DEEP MUD  //  BOOST NEEDED'
 }
 const obj=new T.Object3D()
 function updateModel(c,dt){
  const m=models[c.id],s=wrap(c.distance),b=c.branch,d=lane(s,b)+c.d
+ const dropProgress=clamp(1-((c.resetDropUntil??0)-clock)/resetDropDuration,0,1)
+ const dropHeight=1.15*(1-dropProgress**2)
  const p=pose(s,d,b),q=pose(s+1,lane(s+1,b)+c.d,b)
  const a=bearing(s,b)
  if(!suspensions.has(c.id))suspensions.set(c.id,makeSuspension(c.type))
@@ -212,10 +270,11 @@ function updateModel(c,dt){
   Object.assign(ride,{y:p.y,pitch:0,roll:0,travel:[0,0,0,0]})
   console.error('Invalid suspension sample for racer',c.id)
  }
- m.position.set(p.x,ride.y+.045,p.z)
+ m.position.set(p.x,ride.y+.045+dropHeight,p.z)
+ m.userData.resetDropHeight=dropHeight
  m.rotation.set(ride.pitch,-a-c.yaw-Math.PI/2,ride.roll,'YXZ')
- m.userData.update(dt,c.v,c.steer,c.pulse>0,clock,ride.travel,c.frontAngle,c.power,c.fanBias)
- m.userData.setLights(forest,c.braking,c.damage>=12)
+ m.userData.update(dt,c.v,c.steer,c.pulse>0,clock,ride.travel,c.frontAngle,c.power,c.fanBias,c.air)
+ m.userData.setLights(forest,c.braking,c.damage>=maxVehicleDamage)
  m.userData.beam.castShadow=forest&&c.id===seat&&lighting.settings.quality>1
  life.damage(m,c,dt,ride.travel,clock)
  const strength=Math.max(c.drift,c.skid*2)
@@ -223,17 +282,33 @@ function updateModel(c,dt){
  plume.visible=!c.air&&(c.wet||strength>0)&&c.v>3
  plume.count=2*Math.ceil(c.wet?12+9*strength:3+18*strength)
  plume.material.color.setHex(c.wet?0xe5fcff:0xd8cbbb)
+ if(c.wet)plume.material.color.multiplyScalar(forest?.52:1.85)
  if(plume.visible){
  for(let j=0;j<plume.count;j++){
  const t=(clock*2+j*.317)%1,k=j%2?1:-1
- obj.position.set(k*(1+t*(1+j%4*.3)),(c.wet?.13:.08+t*.7)+Math.sin(t*Math.PI)*(.22+j%6*.085),(c.wet?.45:1.25)+t*5)
+ if(c.wet){
+  // Two curling fans of foam, with fine flecks above the main wake.
+  const speed=clamp(c.v/42,0,1),arc=4*t*(1-t),spray=j%3===0
+  const breadth=(.26+speed*.65)*(1+strength*.28)
+  obj.position.set(k*(.92+t*breadth*(1+j%5*.12))-c.slide*t*.08,
+   (forest?0:Math.max(0,seaLevel-m.position.y))+.08+arc*(spray?.60:.21)*speed*(.7+j%7*.12),.82+t*2.4)
+  const size=(spray?.044:.087)*(.5+speed)*(1-t)
+  obj.scale.set(size,size*.78,size*(spray?1.45:2.1))
+  obj.rotation.set((2*t-1)*.45,k*.37,k*.26)
+  obj.updateMatrix();plume.setMatrixAt(j,obj.matrix)
+  continue
+ }
+ obj.position.set(k*(1+t*(1+j%4*.3))-c.slide*t*.115,.08+t*.7+Math.sin(t*Math.PI)*(.22+j%6*.085),1.25+t*5-t*3*(1-strength))
+ obj.scale.setScalar((.08+t*.36)*(.32+.85*strength))
+ obj.rotation.set(0,k*.37,0);obj.updateMatrix();plume.setMatrixAt(j,obj.matrix)
  obj.scale.set(.18*(1-t),.1,.28+t*.45);if(c.wet&&c.drifting){obj.position.x+=k*t*1.6*strength;obj.position.y+=t*.9*strength;obj.scale.multiplyScalar(1+.7*strength)}if(!c.wet){obj.position.z-=t*3*(1-strength);obj.position.x-=c.slide*t*.115;obj.scale.setScalar((.08+t*.36)*(.32+.85*strength))};obj.rotation.y=k*.37;obj.updateMatrix();plume.setMatrixAt(j,obj.matrix)
  }plume.instanceMatrix.needsUpdate=true
  }
 }
 function render(c,dt){
  const w=innerWidth,h=innerHeight,y=0
- const m=models[c.id],p=m.position,a=bearing(c.distance,c.branch)
+ const m=models[c.id],p=m.position.clone(),a=bearing(c.distance,c.branch)
+ p.y-=m.userData.resetDropHeight
  const dest=a+c.yaw*((!racing&&tune.assist||c.finish) ? .48 : 1)
  c.cam=c.cam===undefined?dest:c.cam+delta(dest,c.cam)*(1-Math.exp(-dt*10))
  const angle=c.cam+(mode==='dock'?.57+.1*Math.sin(clock*.38):0)
@@ -241,12 +316,12 @@ function render(c,dt){
  const preview=mode==='dock'
  camera.aspect=w/h;camera.fov=preview?43:59+(c.pulse?5:0)
  camera.updateProjectionMatrix()
- camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35)
+ camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35+clamp((camera.aspect-1.2)*.85,0,.56))
  const grade=clamp((pose(c.distance+5,lane(wrap(c.distance+5),c.branch)+c.d).y-pose(c.distance-5,lane(wrap(c.distance-5),c.branch)+c.d).y)/10,-.36,.36)
  if(!preview){
   camera.position.x+=Math.sin(clock*80)*c.hit*.44
  }
- const cameraHeight=preview?2.12:2.5
+ const cameraHeight=preview?2.12:2.28
  c.cameraY=c.cameraY===undefined?p.y+cameraHeight:
    c.cameraY+(p.y+cameraHeight-c.cameraY)*(1-Math.exp(-dt*13))
  camera.position.y=preview?c.cameraY:clamp(c.cameraY,p.y+cameraHeight-.35,p.y+cameraHeight+.35)+Math.cos(clock*66)*c.hit*.32
@@ -256,7 +331,7 @@ function render(c,dt){
  const climb=Math.max(0,m.rotation.x-.2)
  look.y+=preview?.95:(-.68+grade*3)-climb*3.5
  camera.lookAt(look)
- if(forest){night.view(camera,c);forestWatches(clock,c)}else track(clock,c)
+ if(forest){night.view(camera,c);forestBadges(clock,c)}else track(clock,c,cars)
  lighting.draw(p,f)
  if(mode==='race'||mode==='grid')hud(c)
 }
@@ -541,15 +616,7 @@ function rankedResults(m){
  profile=m.profile;mode='results';racing=false
  $('panel').hidden=false;$('hud').hidden=true;$('count').textContent=''
  $('heading').textContent=m.order[0]===seat?'VICTORY':'FINISH'
- $('scores').replaceChildren()
- for(const [j,id] of m.order.entries()){
-  const row=document.createElement('p'),name=document.createElement('span'),score=document.createElement('span')
-  if(id===seat)row.className='you'
-  name.textContent=(j+1)+'  '+roster[id].name
-  const c=cars[id]
-  score.textContent=c.left?'OUT':c.finish?format(netTime(c)):'DNF'
-  row.append(name,score);$('scores').append(row)
- }
+ showFinishRows(m.order.map(id=>cars[id]),c=>roster[c.id].name)
  $('ranking').textContent=ratingLine(profile)
  $('scores').append(ratingLine(profile)+'  ('+(m.change>=0?'+':'')+m.change+' Elo)')
  $('again').textContent='Find another race';$('exit').textContent='Back to dock'
@@ -570,7 +637,7 @@ for(const [key,label,min,max,inc] of [
  ['suspension','Suspension travel',0,2,.05],['grip','Lateral grip',1,9,.1],
  ['sensitivity','Steering sensitivity (%)',25,200,5],
  ['speed','Drift speed (km/h)',18,108,1],['angle','Slip angle (°)',3,28,1],
- ['base','Base speed (km/h)',55,200,1],['assist','Auto-steer',0,1,1],['gravity','Gravity (m/s²)',10,30,1],['charge','Turbo gain',10,100,1],['water','Shallow speed (%)',25,95,1]]){
+ ['base','Base speed (km/h)',55,400,1],['assist','Auto-steer',0,1,1],['gravity','Gravity (m/s²)',10,30,1],['charge','Turbo gain',10,100,1],['water','Shallow speed (%)',25,95,1]]){
  const factor=key==='water'||key==='sensitivity'?100:key==='speed'?3.6:1
  const row=document.createElement('div')
  row.className='setting'

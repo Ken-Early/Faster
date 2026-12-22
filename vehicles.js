@@ -1,17 +1,20 @@
 import * as THREE from 'three';
+import spindleKit from './spindle-kit.js'
 
 export const finishScale={value:1}
+export const daylight={value:1}
 const ink = 0x100f21, rubber = 0x242036, carbon = 0x383750, steel = 0x8292ad;
 const ivory = 0xffedcc, red = 0xff4524, amber = 0xffc20a, cyan = 0x00daff;
+const rimLip=0x171522;
 const pi = Math.PI, up = new THREE.Vector3(0,1,0);
 const V = (...v) => new THREE.Vector3(...v);
 const sides = [-1,1];
 const angles = (n,fn) => { for(let i=0;i<n;i++) fn(i*2*pi/n,i); };
 
 // Bake small painted parts together. Keep a separate batch only for each moving assembly.
-function parts() {
+function parts(isWheel=false) {
   const finishData=[],p=[], n=[], c=[], indices=[], outlines=[];
-  function add(g, tint, x,y,z, rotation=null, scale=null, edge=false) {
+  function add(g, tint, x,y,z, rotation=null, scale=null, edge=false, restrainedGloss=false) {
     if(scale) g.scale(...scale);
     if(rotation) g.applyQuaternion(rotation.isQuaternion ? rotation :
         new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation)));
@@ -24,8 +27,8 @@ function parts() {
     const col=new THREE.Color(tint), start=p.length/3;
     p.push(...g.attributes.position.array);
     n.push(...g.attributes.normal.array);
-    const surface=tint===steel?[.23,.92,.1]:[rubber,ink,carbon].includes(tint)?[.86,.03,0]:[.33,.24,.83]
-    for(let i=0;i<g.attributes.position.count;i++){c.push(col.r,col.g,col.b);finishData.push(...surface)}
+    const surface=restrainedGloss?[.47,.12,.48]:tint===steel?[.23,.92,.1]:tint===rimLip?[.44,.56,.22]:[rubber,ink,carbon].includes(tint)?[.86,.03,0]:[.33,.24,.83]
+    for(let i=0;i<g.attributes.position.count;i++){c.push(col.r,col.g,col.b);finishData.push(...surface,+restrainedGloss)}
     if(g.index) for(const idx of g.index.array) indices.push(start+idx);
     else for(let i=start;i<p.length/3;i++) indices.push(i);
     g.dispose();
@@ -70,19 +73,83 @@ function parts() {
     const mesh=new THREE.Mesh(g,unlit ? new THREE.MeshBasicMaterial({vertexColors:true}) :
       new THREE.MeshPhysicalMaterial({vertexColors:true,clearcoat:1,clearcoatRoughness:.18}));
     if(!unlit){
-      g.setAttribute('surfaceData',new THREE.Float32BufferAttribute(finishData,3))
+      const crackAmount={value:0}
+      mesh.userData.crackAmount=crackAmount
+      g.setAttribute('surfaceData',new THREE.Float32BufferAttribute(finishData,4))
       mesh.receiveShadow=true
       mesh.material.onBeforeCompile=shader=>{
         shader.uniforms.finishScale=finishScale
-        shader.vertexShader='attribute vec3 surfaceData; varying vec3 finishInfo,localPos;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nfinishInfo=surfaceData;localPos=position;')
-        shader.fragmentShader='uniform float finishScale; varying vec3 finishInfo,localPos;\n'+shader.fragmentShader
+        shader.uniforms.daylight=daylight
+        shader.uniforms.wheelSurface={value:isWheel?1:0}
+        shader.uniforms.crackAmount=crackAmount
+        shader.vertexShader='attribute vec4 surfaceData; varying vec4 finishInfo; varying vec3 localPos; varying float crownHeight;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          finishInfo=surfaceData;
+          localPos=position;
+          crownHeight=(modelMatrix*vec4(position,0.)).y;
+        `)
+        shader.fragmentShader='uniform float finishScale,crackAmount,daylight,wheelSurface; varying vec4 finishInfo; varying vec3 localPos; varying float crownHeight;\n'+shader.fragmentShader
          .replace('#include <roughnessmap_fragment>',`
            float scar=step(diffuse.g,.8)*step(.94,sin(dot(localPos,vec3(74.,193.,29.))+sin(localPos.z*41.)))*step(.5,finishInfo.z);
            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.38,.41,.45),scar);
-           float roughnessFactor=clamp(finishInfo.x*finishScale,.09,1.);
+           if(crackAmount>0.){
+             // Jagged fractures and a thin scuffed edge, fixed to the panel.
+             vec2 panel=vec2(localPos.z+.63*localPos.x,localPos.y+.48*localPos.x-.22*localPos.z);
+             vec2 q=fract(panel*2.8+.5)-.5;
+             float jag=q.y-.48*q.x-.075*sin(q.x*37.)-.039*sin(q.x*81.);
+             float branch=q.y+.82*q.x+.053*sin(q.x*61.);
+             float cut=min(abs(jag),abs(branch)+max(-q.x,0.));
+             float fade=1.-smoothstep(.2,.36,length(q));
+             float highlight=(1.-smoothstep(.018,.05,cut))*fade*crackAmount;
+             float crack=(1.-smoothstep(.007,.022,cut))*fade*crackAmount;
+             diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.54,.43,.33),highlight*.75);
+             diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.011,.008,.016),crack*.95);
+             scar=max(scar,highlight);
+           }
+           float roughnessFactor=clamp(finishInfo.x*finishScale*(1.-.24*daylight*finishInfo.z),.09,1.);
          `)
          .replace('#include <metalnessmap_fragment>','float metalnessFactor=max(scar*.9,finishInfo.y);')
          .replace('#include <lights_physical_fragment>','#include <lights_physical_fragment>\nmaterial.clearcoat*=finishInfo.z*(1.-scar);')
+         .replace('#include <opaque_fragment>',`
+           // Thin, broken glints along painted and machined edges.
+           float rim=1.-abs(dot(normal,normalize(vViewPosition)));
+           float glint=smoothstep(.54,.62,rim)*smoothstep(.1,.4,normal.y+.28*normal.x);
+           vec3 nightEdge=vec3(1.,.91,.73)*glint*(finishInfo.z+.48*finishInfo.y)
+             *clamp(length(outgoingLight)*1.7,.055,1.3);
+           // A warm backlight catches upper silhouettes, with a softer sky reflection below.
+           float facing=normal.y+.32*normal.x;
+           float coat=finishInfo.z+.55*finishInfo.y;
+           float edgeLight=smoothstep(.52,.91,rim)*smoothstep(.08,.74,facing);
+           float highlight=smoothstep(.48,.85,facing)*(.32+.68*rim);
+           vec3 sunlight=outgoingLight*vec3(1.03,.91,.84)
+              +diffuseColor.rgb*(.085+highlight*.32)
+              +vec3(.014,.024,.06)*(1.-highlight)*rim
+              +vec3(1.,.46,.075)*edgeLight*(.82+2.8*coat)
+              +vec3(1.,.64,.25)*glint*coat*.46;
+           // Preserve tread contrast in shade and catch the sun across the tire crown.
+           float tire=wheelSurface*step(.8,finishInfo.x);
+           // The wheel origin follows its axle. Transform the radial offset
+           // into world space so the warm crown stays at the top as it spins.
+           float warmCrown=smoothstep(.29,.39,crownHeight);
+           float treadValue=dot(outgoingLight,vec3(.2126,.7152,.0722));
+           vec3 treadLight=treadValue*vec3(.90,.94,1.08)*mix(.34,.78,smoothstep(.12,.82,normal.y))
+              +vec3(1.,.44,.085)*edgeLight*.96*warmCrown;
+           sunlight=mix(sunlight,treadLight,tire);
+           float lacquer=smoothstep(.18,.65,diffuseColor.r)*smoothstep(.08,.45,diffuseColor.r-diffuseColor.g)*finishInfo.z;
+           vec3 reflection=reflect(-normalize(vViewPosition),normal);
+           float horizon=reflection.y+.09*reflection.x;
+           float skyBand=smoothstep(-.15,.06,horizon)*(1.-.53*smoothstep(.48,.91,horizon));
+           float sunStreak=exp(-pow((horizon-.52)*13.,2.))*smoothstep(.04,.85,reflection.x+.34);
+           sunlight=mix(sunlight,sunlight*vec3(1.18,.51,.21)+vec3(.16,.025,.004),lacquer*.83);
+           sunlight+=lacquer*(vec3(.20,.31,.43)*skyBand*.27+vec3(1.,.72,.39)*sunStreak*.63);
+           sunlight+=finishInfo.y*finishInfo.y*(vec3(.15,.29,.46)*skyBand+vec3(1.05,.76,.40)*sunStreak);
+           vec3 softGloss=outgoingLight*.68+diffuseColor.rgb*.14
+              +vec3(1.,.61,.24)*edgeLight*smoothstep(.76,.97,rim)*.57
+              +vec3(1.,.79,.54)*sunStreak*.13;
+           sunlight=mix(sunlight,softGloss,finishInfo.w);
+           outgoingLight=mix(outgoingLight+nightEdge,sunlight,daylight);
+           #include <opaque_fragment>
+         `)
       }
     }
     if(!unlit&&finishData[0]===.86&&finishData[1]===.03){
@@ -106,21 +173,32 @@ function parts() {
     }
     return mesh;
   }
-  return {box,ball,strut,ring,hull,finish};
+  function sculpt(name,tint,x=0,y=0,z=0,rotation=null,scale=null){
+    const [positions,normals,faces]=spindleKit[name]
+    const geometry=new THREE.BufferGeometry()
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3))
+    geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3))
+    geometry.setIndex(faces)
+    add(geometry,tint,x,y,z,rotation,scale,false,name==='tank'||name==='cover')
+  }
+  return {box,ball,strut,ring,hull,finish,sculpt};
 }
 
-function wheel(parent,x,y,z,r,w,color) {
-  const {strut,ring,box,finish}=parts();
+function wheel(parent,x,y,z,r,w,color,sculpted=false) {
+  const {strut,ring,box,finish,sculpt}=parts(true);
   const h=w*.5;
-  strut(rubber,[-h,0,0],[h,0,0],r-.028,r-.028,24);
+  strut(rubber,[-h,0,0],[h,0,0],r-(sculpted?.044:.028),r-(sculpted?.044:.028),32);
+  if(sculpted){
+    angles(16,t=>sculpt('tread',carbon,0,0,0,[t,0,0],[w/.41,r/.43,r/.43]))
+  }
   for(const s of sides){
-    ring(ink,s*(h-.028),0,0,r-.09,.055,0,pi/2);
+    ring(rimLip,s*(h-.028),0,0,r-.09,.055,0,pi/2);
     strut(ink,[s*h,0,0],[s*(h+.013),0,0],r*.68,r*.68,20);
     ring(color,s*(h+.02),0,0,r*.58,.018,0,pi/2);
     angles(6,t=>strut(steel,[s*(h+.018),0,0],[s*(h+.02),.54*r*Math.cos(t),.54*r*Math.sin(t)],.028));
     strut(ink,[s*h,0,0],[s*(h+.05),0,0],.084);
     strut(steel,[s*(h+.05),0,0],[s*(h+.06),0,0],.045,.045,6);
-    angles(18,t=>{
+    if(!sculpted)angles(18,t=>{
       box(carbon,s*w*.245,(r-.027)*Math.cos(t),(r-.027)*Math.sin(t),w*.45,.054,r*.19,[t,s*.34,0]);
     });
   }
@@ -131,10 +209,14 @@ function spindle(root,body,lights,paint,spin) {
   const {box,strut,ring,hull,ball}=body;
   hull(ink,[[-1.76,.25,.52,.18],[-.4,.17,.78,.5],[1.4,.15,.68,.4]]);
   body.section(5)
-  hull(paint,[[-1.78,.34,.63,.17],[-.72,.33,.89,.48],[.32,.35,.9,.6],[1.15,.4,.95,.54],[1.39,.44,.84,.4]]);
+  body.sculpt('fairing',paint)
   body.section(4)
-  hull(paint,[[.03,.7,1.05,.32],[.72,.7,1.1,.3],[1.33,.7,.96,.19]]);
-  for(let i=0;i<4;i++) box(ink,0,1.105-i*.024,.68+i*.105,.36,.026,.061,[.18,0,0]);
+  body.sculpt('cover',paint)
+  for(let i=0;i<4;i++){
+    const y=1.12-i*.02,z=.697+i*.11
+    body.sculpt('vent',ink,0,y,z,[.17,0,0])
+    box(steel,0,y+.012,z+.026,.334,.009,.009)
+  }
   body.section(-1)
   // Open cockpit, striped helmet and roll hoop.
   ball(ink,0,.87,-.34,.36,.19,.55);
@@ -150,12 +232,14 @@ function spindle(root,body,lights,paint,spin) {
     body.section(s<0?0:1)
     // Pontoons with nose cones, banding and anchors.
     const x=s*.61;
-    strut(ivory,[x,.83,-1.37],[x,.83,-.74],.026,.146,14);
-    strut(ivory,[x,.83,-.74],[x,.83,.83],.146,.146,14);
-    strut(ivory,[x,.83,.83],[x,.83,1.18],.146,.065,14);
+    body.sculpt('tank',ivory,x,.83)
+    body.sculpt('tail',paint,x,.83)
+    ring(steel,x,.83,.846,.144,.012)
+    ring(ink,x,.83,1.135,.086,.012)
     ring(ink,x,.83,1.18,.052,.012);
     for(const z of [-.67,.1,.77]) {
-      ring(ink,x,.83,z,.145,.016);
+      ring(ink,x,.83,z,.155,.016);
+      ring(steel,x,.83,z+.018,.155,.007);
       box(steel,x,.988,z,.063,.022,.046);
     }
     body.section(-1)
@@ -168,14 +252,25 @@ function spindle(root,body,lights,paint,spin) {
   strut(ink,[0,.57,1.16],[0,.57,1.57],.382,.35,28);
   ring(steel,0,.57,1.5,.338,.037);
   ring(ink,0,.57,1.57,.302,.03);
-  angles(12,t=>box(ivory,.34*Math.cos(t),.57+.34*Math.sin(t),1.53,.05,.024,.083,[0,0,t]));
+  angles(12,t=>{
+    const x=.34*Math.cos(t),y=.57+.34*Math.sin(t)
+    strut(ink,[x,y,1.53],[x,y,1.554],.025,.025,8)
+    strut(ivory,[x,y,1.554],[x,y,1.568],.017,.016,6)
+  })
   lights.ring(cyan,0,.57,1.581,.258,.022);
   lights.ball(0xcaffff,0,.57,1.625,.081,.081,.055);
   const blades=parts();
-  angles(14,t=>blades.box(cyan,.163*Math.cos(t),.163*Math.sin(t),0,.2,.025,.022,[0,0,t+.37]));
-  spin.push([blades.finish(root,0,.57,1.6,true),1]);
-  const wheels=sides.map(s=>wheel(root,s*.984,.431,1.21,.43,.41,paint));
-  const front=wheel(root,0,.34,-1.63,.34,.26,paint);
+  angles(14,t=>{
+    const x=.163*Math.cos(t),y=.163*Math.sin(t);
+    blades.box(0x00679c,x,y,0,.21,.052,.022,[0,0,t+.48]);
+    blades.box(cyan,x-.018*Math.sin(t),y+.018*Math.cos(t),.013,.2,.012,.006,[0,0,t+.48]);
+  });
+  const impeller=blades.finish(root,0,.57,1.6,true);
+  impeller.material.color.multiplyScalar(2.2);
+  spin.push([impeller,1]);
+  lampGlow(root,0,.57,1.69,.83,0x00cbff);
+  const wheels=sides.map(s=>wheel(root,s*.984,.431,1.21,.43,.41,paint,true));
+  const front=wheel(root,0,.34,-1.63,.34,.26,paint,true);
   const links=sides.map(s=>{
     const damper=parts(),arm=parts()
     damper.strut(steel,[0,0,0],[0,1,0],.048)
@@ -285,19 +380,28 @@ function bike(root,body,lights,paint){
  ball(paint,0,1.14,-.58,.38,.25,.57)
  const fork=parts()
  fork.strut(ink,[-.58,1.39,.63],[.58,1.39,.63],.049)
- // Rider crouched over the tank
- strut(ink,[0,1.16,.31],[0,1.68,-.34],.255,.33)
- strut(paint,[0,1.34,.14],[0,1.64,-.29],.28,.34)
- ball(ivory,0,1.93,-.57,.29,.3,.32)
- ball(ink,0,1.94,-.68,.305,.19,.27)
- box(paint,0,2.18,-.55,.09,.085,.33)
+ const torso=parts()
+ torso.strut(ink,[0,0,0],[0,.52,-.65],.255,.33)
+ torso.strut(paint,[0,.18,-.17],[0,.48,-.60],.28,.34)
+ torso.ball(ivory,0,.77,-.88,.29,.3,.32)
+ torso.ball(ink,0,.78,-.99,.305,.19,.27)
+ torso.box(paint,0,1.02,-.86,.09,.085,.33)
+ const rider=torso.finish(root,0,1.16,.31)
+ const limbs=[]
+ function limb(color,radius){
+  const batch=parts()
+  batch.strut(color,[0,-.5,0],[0,.5,0],radius)
+  return batch.finish(root)
+ }
  for(const k of sides){
   fork.strut(amber,[k*.17,.46,0],[k*.17,1.4,.63],.052)
   strut(steel,[k*.26,.49,1.21],[k*.26,.57,.05],.064)
-  strut(ink,[k*.23,1.65,-.28],[k*.51,1.32,-.47],.115)
-  strut(ivory,[k*.51,1.32,-.47],[k*.5,1.38,-1],.09)
-  strut(ink,[k*.19,1.16,.31],[k*.36,.77,-.42],.146)
-  strut(carbon,[k*.36,.77,-.42],[k*.37,.44,.27],.108)
+  limbs.push({
+   k,upperArm:limb(ink,.115),forearm:limb(ivory,.09),
+   thigh:limb(ink,.146),shin:limb(carbon,.108),
+   shoulder:V(),hip:V(),elbow:V(),knee:V(),
+   hand:V(k*.50,1.39,-1),boot:V(k*.37,.44,.27)
+  })
   box(ink,k*.37,.42,.18,.2,.18,.4)
   body.section(k<0?0:1)
   strut(steel,[k*.4,.49,.22],[k*.42,.95,1.53],.094,.156)
@@ -314,12 +418,41 @@ function bike(root,body,lights,paint){
  box(0x214656,0,1.54,-1.22,.59,.51,.1,[-.48,0,0])
  body.section(-1)
  const steeringFork=fork.finish(root,0,0,-1.63)
- return (dt,v,steer,travel,frontAngle)=>{
+ let standing=0,crouch=0
+ const direction=V()
+ function placeLimb(mesh,from,to){
+  mesh.position.copy(from).lerp(to,.5)
+  direction.subVectors(to,from)
+  mesh.scale.y=direction.length()
+  mesh.quaternion.setFromUnitVectors(up,direction.normalize())
+ }
+ return (dt,v,steer,travel,frontAngle,lean,air,boost)=>{
   rear.rotation.x-=dt*v/.49;front.rotation.order='YXZ';front.rotation.x-=dt*v/.46
   steeringFork.rotation.y=front.rotation.y=-frontAngle
   steeringFork.scale.y=(1.4-.46-travel[2])/(1.4-.46)
   steeringFork.position.y=1.4*(1-steeringFork.scale.y)
   rear.position.y=.49+(travel[0]+travel[1])/2;front.position.y=.46+travel[2]
+  const standTarget=THREE.MathUtils.smoothstep(air,.60,1.20)
+  standing+=(standTarget-standing)*(1-Math.exp(-dt*(standTarget>standing?10:8)))
+  const tuckTarget=Math.max(boost?.85:0,Math.min(1,Math.abs(lean)/.48))
+  crouch+=(tuckTarget-crouch)*(1-Math.exp(-dt*8))
+  const tuck=crouch*(1-standing)
+  rider.position.set(-lean*.30,1.16+.38*standing-.08*tuck,.31-.20*standing-.08*tuck)
+  rider.rotation.set(-.17*tuck+.32*standing,0,lean*.40*(1-standing))
+  rider.updateMatrix()
+  for(const limb of limbs){
+   const {k,shoulder,hip,elbow,knee,hand,boot}=limb
+   shoulder.set(k*.23,.49,-.59).applyMatrix4(rider.matrix)
+   hip.set(k*.19,0,0).applyMatrix4(rider.matrix)
+   elbow.set(k*(.51+.08*standing)-lean*.15,1.32+.23*standing-.09*tuck,-.47-.07*tuck)
+   knee.set(k*.36,.77+.21*standing,-.42+.34*standing)
+   hand.set(k*.50,1.39,.63).applyAxisAngle(up,-frontAngle)
+   hand.z-=1.63
+   placeLimb(limb.upperArm,shoulder,elbow)
+   placeLimb(limb.forearm,elbow,hand)
+   placeLimb(limb.thigh,hip,knee)
+   placeLimb(limb.shin,knee,boot)
+  }
  }
 }
 
@@ -371,14 +504,15 @@ function miata(root,body,lights,paint){
    angles(5,t=>ball(cream,s*.897,y+r*.62*Math.cos(t),z+r*.62*Math.sin(t),.012,r*.44,r*.44))
    ball(amber,s*.91,y,z,.012,r*.36,r*.36)
   }
-  body.section(-1)
   for(const z of [-1.21,1.21]){
+   body.section(z<0?4:5)
    // The fender lip follows the wheel arch, leaving the tire sidewall exposed.
    for(let i=0;i<14;i++){
     const point=t=>[s*.898,.34+.404*Math.sin(t),z+.412*Math.cos(t)]
     strut(paint,point(pi*i/14),point(pi*(i+1)/14),.054)
    }
   }
+  body.section(-1)
   box(ink,s*.78,.8,.065,.088,.047,1.34)
   ball(cream,s*.409,.895,.425,.266,.342,.127)
   ball(rose,s*.409,.909,.487,.214,.27,.085)
@@ -427,12 +561,20 @@ function bodywork(){
  let dest=core
  const api={section:i=>dest=panels[i]||core}
  for(const key of Object.keys(core))api[key]=(...args)=>dest[key](...args)
- api.mount=parent=>panels.map(batch=>{
+ api.mount=parent=>panels.map((batch,index)=>{
   const mesh=batch.finish(parent)
   mesh.geometry.computeBoundingBox()
   const center=mesh.geometry.boundingBox.getCenter(V())
   for(const child of [mesh,...mesh.children])child.geometry.translate(-center.x,-center.y,-center.z)
   mesh.position.copy(center)
+  const {min,max}=mesh.geometry.boundingBox
+  if(index<4){
+   const side=index%2?1:-1
+   mesh.userData.hinge={pivot:V(side>0?min.x:max.x,max.y,0),axis:V(0,0,side),limit:.25}
+  }else{
+   const end=index===4?-1:1
+   mesh.userData.hinge={pivot:V(0,min.y,end<0?max.z:min.z),axis:V(-end,0,0),limit:.18}
+  }
   return mesh
  })
  return api
@@ -459,12 +601,19 @@ function lampGlow(parent,x,y,z,size,color){
 function vehicleLights(chassis,type){
  const front=parts(),rear=parts(),trim=parts(),white=0xffffff
  const [spacing,height,nose,radius]={
-  spindle:[.61,.83,-1.37,.105],bellows:[.44,.59,-1.77,.114],
+  spindle:[.39,.68,-1.64,.105],bellows:[.44,.59,-1.77,.114],
   bike:[0,1.2,-1.97,.145],miata:[.59,.799,-1.719,.119]
  }[type]
  const headlights=[],brakes=[]
  for(const sign of spacing?sides:[0]){
   const x=spacing*sign
+  if(type==='spindle'){
+   // Twin lamp stays are fixed to the frame, independent of the six damage panels.
+   trim.strut(ink,[sign*.20,.42,-1.24],[x,height,nose+.12],.055)
+   trim.strut(steel,[sign*.16,.39,-1.49],[x,height,nose+.12],.035)
+   trim.ball(steel,x,height,nose+.12,.088,.088,.088)
+   trim.ring(amber,x,height,nose+.03,radius*1.18,.012)
+  }
   if(type!=='miata'){
    trim.strut(ink,[x,height,nose+.18],[x,height,nose],radius*1.18)
    trim.ring(steel,x,height,nose,radius,.014)
@@ -484,12 +633,24 @@ function vehicleLights(chassis,type){
  else if(type==='bellows'){
   for(const sign of sides)brake(sign*.235,.562,1.73,.47,.09)
  }else{
-  for(const sign of sides)brake(sign*.61,.83,1.19,.069,.067,true)
   brake(0,.167,1.46,.26,.055)
  }
  if(type!=='miata')trim.finish(chassis)
  const lenses=front.finish(chassis,0,0,0,true)
  const tails=rear.finish(chassis,0,0,0,true)
+ // All lenses use the same brake color, including the separate pod meshes.
+ tails.material.vertexColors=false
+ if(type==='spindle'){
+  sides.forEach((sign,i)=>{
+   const pod=chassis.parent.userData.panels[i]
+   const socket=V(sign*.61,.83,1.19).sub(pod.position)
+   const lens=new THREE.Mesh(new THREE.SphereGeometry(1,16,10),tails.material)
+   lens.scale.set(.069,.067,.032)
+   lens.position.copy(socket)
+   pod.add(lens)
+   brakes.push(lampGlow(pod,socket.x,socket.y,socket.z+.052,.84,0xff2014))
+  })
+ }
  // One low beam per vehicle.
  const beam=new THREE.SpotLight(0xffecbf,124,54,.55,.65,1.12)
  beam.position.set(0,height,nose-.09)
@@ -528,14 +689,20 @@ export function makeVehicle(type,color) {
   }
   const exhaust=thrust.finish(chassis,0,0,0,true);
   exhaust.visible=false;
-  root.userData.update=(dt,speed,steer,boost,time,travel,frontAngle=0,power=0,fanBias=0)=>{
-    animate(dt,speed,steer,travel,frontAngle);
+  let bikeLean=0
+  root.userData.update=(dt,speed,steer,boost,time,travel,frontAngle=0,power=0,fanBias=0,air=0)=>{
+    const steeringLean=steer*Math.min(Math.abs(speed)/12,1)
+    if(type==='bike'){
+      const target=-.48*steeringLean*(1-.85*THREE.MathUtils.smoothstep(air,.12,1))
+      bikeLean+=(target-bikeLean)*(1-Math.exp(-dt*6))
+    }
+    animate(dt,speed,steer,travel,frontAngle,bikeLean,air,boost);
     for(const [rotor,dir] of spin){
       const rpm=hover?5+Math.abs(power)*33*(1-dir*fanBias):7+Math.abs(speed)*1.9
       rotor.rotation.z+=dir*dt*(rpm+(boost?32:0))
     }
     chassis.position.y=hover?.035+.029*Math.sin(time*5):0;
-    chassis.rotation.z=(hover?.066:type==='bike'?-.48:0)*steer*Math.min(Math.abs(speed)/12,1);
+    chassis.rotation.z=hover?.066*steeringLean:bikeLean;
     exhaust.visible=!!boost;
     if(boost){
       const anchor=type==='miata'?2.08:hover?1.31:1.65;

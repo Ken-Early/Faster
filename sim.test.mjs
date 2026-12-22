@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {create,tick,step,ai,L,tune,bearing,delta,pose} from './sim.js'
+import {create,tick,step,ai,L,tune,bearing,delta,pose,badgePoints,checkpointPenalty,maxVehicleDamage} from './sim.js'
 test('three laps in both seats with no duplicated split or finish',t=>{
  // The AI supplies steering relative to the course.
  const saved=tune.assist
@@ -78,7 +78,7 @@ test('the first crest launches both machines at speed and lets them land',()=>{
    peak=Math.max(peak,c.air)
    if(c.air)assert.equal(c.drift,0)
   }
-  assert.ok(peak>1)
+  assert.ok(peak>.9, `Expected ${type} to clear 0.9 m at the first crest, reached ${peak} m`)
   assert.equal(c.air,0)
   assert.equal(lands,1)
  }
@@ -106,7 +106,7 @@ test('full damage costs exactly five percent of dry top speed',()=>{
   for(let i=0;i<50;i++)tick([c],[{gas:1}],i*step)
   return c.v
  }
- assert.ok(Math.abs(speed(12)/speed(0)-.95)<.00001)
+ assert.ok(Math.abs(speed(maxVehicleDamage)/speed(0)-.95)<.00001)
 })
 test('manual steering holds world heading and straight path through a bend',()=>{
  const saved=tune.assist
@@ -126,15 +126,15 @@ test('manual steering holds world heading and straight path through a bend',()=>
   }
  }finally{tune.assist=saved}
 })
-test('stopwatches save a second each without changing turbo',()=>{
+test('lightning badges award points without changing turbo',()=>{
  const c=create(['spindle'])[0],out=[]
  Object.assign(c,{distance:91.8,d:-5,v:30})
  tick([c],[{gas:1}],step,(_,event)=>out.push(event))
- assert.equal(c.saved,1);assert.equal(c.turbo,0)
+ assert.equal(c.points,badgePoints);assert.equal(c.turbo,0)
  c.distance=175.8;c.d=5
  tick([c],[{gas:1}],2*step,(_,event)=>out.push(event))
- assert.equal(c.saved,2)
- assert.equal(out.filter(x=>x==='watch').length,2)
+ assert.equal(c.points,2*badgePoints)
+ assert.equal(out.filter(x=>x==='badge').length,2)
 })
 test('off-road finish crossing resets onto track before the finish line',()=>{
  const saved=tune.assist;tune.assist=0
@@ -145,7 +145,7 @@ test('off-road finish crossing resets onto track before the finish line',()=>{
   tick([c],[{gas:1}],step,(_,event)=>events.push(event))
   assert.ok(events.includes('reset'))
   assert.equal(c.finish,0)
-  assert.equal(c.penalty,1)
+  assert.equal(c.penalty,checkpointPenalty)
   assert.equal(c.offRoad,false)
   assert.ok(c.distance<3*L)
   assert.ok(Math.abs(c.d)<1)

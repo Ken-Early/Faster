@@ -101,7 +101,8 @@ export class Sound {
       case 'select': play('triangle', 390, 650, 0.11, 0.22); break;
       case 'tick': notes([494], 0, 0.24); break;
       case 'go': notes([988, 1480], 0.07, 0.55); break;
-      case 'watch': notes([880, 1319, 1760], .065, .36); break;
+      case 'badge': notes([880, 1319, 1760], .065, .36); break;
+      case 'penalty': notes([370, 262, 175], .105, .43); break;
       case 'bones':
         for(let j=0;j<6;j++)play('triangle',970-j*106,210+j*53,.07,.18,j*.042)
         break;

@@ -1,7 +1,21 @@
-export const tune={suspension:1,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:17,base:160,assist:0,sensitivity:1}
-export const watches=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
-export const watchSeconds=1
-export const netTime=c=>c.finish+(c.penalty||0)-c.saved
+export const tune={suspension:2,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:25,base:220,assist:0,sensitivity:1}
+export const badges=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
+export const breakwaterGuardrails=[
+ {start:222,end:327,offset:.65,height:2.2},
+ {start:744,end:810,offset:.65,height:2.2}
+]
+export function guardrailHeight(rail,s){
+ const endDistance=Math.min(s-rail.start,rail.end-s)
+ return .25+(rail.height-.25)*smooth(endDistance/9)
+}
+export const badgePoints=150
+export const checkpointPenalty=100
+export const maxVehicleDamage=15
+export const raceScore=c=>(c.points||0)-(c.penalty||0)+(c.finish?10000+Math.max(0,60000-Math.round(c.finish*100)):0)
+export function compareResults(a,b){
+ if(a.left||b.left)return (b.left||Infinity)-(a.left||Infinity)
+ return raceScore(b)-raceScore(a)||(a.finish&&b.finish?a.finish-b.finish:b.distance-a.distance)
+}
 export let forest=false
 export let hazards=[]
 export let skeletons=[[78,-2],[215,3],[392,-3],[482,1],[588,4],[806,-2],[1019,2]].map(([s,x])=>({s,x,cooldown:0}))
@@ -48,17 +62,24 @@ export function selectForest(enabled){
 // Leave a straight landing and steering zone after each crest.
 // Course position, lateral offset, half-width (0 spans the road), height.
 export const bumps=[
- [124,0,0,.85],[196,-4,4,1.15],
- [675,-4,4,.95],[730,0,0,.75],
- [856,0,0,.85],[918,4,4,1],[1039,-4,4,1.1]
+ [124,0,0,.85],
+ [675,-4,4,.95],
+ [856,0,0,.85],[1039,-4,4,1.1]
 ]
 export function bump(s,x){
+ s=wrap(s)
+ const fork=s>=340&&s<=660
+ const roadCenter=fork?lane(s,'road'):0
+ const roadHalfWidth=fork?7:width(s)
+ const pavement=roadHalfWidth-Math.abs(x-roadCenter)
+ if(pavement<=0)return 0
  let h=0
  for(const [at,d,w,amp] of bumps){
   if(Math.abs(s-at)<6)h+=amp*Math.cos((s-at)*Math.PI/12)**2*(w?Math.cos(Math.min(1,Math.abs(x-d)/w)*Math.PI/2)**2:1)
  }
- return h
+ return h*smooth(pavement/1.5)
 }
+export const seaLevel=.41
 export function ground(s,x){
  s=wrap(s)
  if(forest){
@@ -85,8 +106,11 @@ export function ground(s,x){
  const bank=(b==='water'?0:bankSlope(s))*(x-lane(s,b))
  const h=mid?surface(s,'road')+(surface(s,'water')-surface(s,'road'))*smooth((x-left-w)/gap)+bankSlope(s)*w*(1-smooth((x-left-w)/gap)):surface(s,b)+bank
  const fall=mid?0:smooth(edge/10)
- const wet=(fork&&x>=right-w&&s>367&&s<633)||fall>.95
- return {height:h+(-.55-h)*fall+bump(s,x)*(1-fall),edge,wet,b}
+ // A shallow shelf runs along both shores. The seabed falls away gradually.
+ const bed=.05-.66*smooth((edge-12)/14)
+ const sandbar=fork&&x>right+w?.63*hill(edge,4.5,4.5)*split(s):0
+ const height=h+(bed-h)*fall+bump(s,x)+sandbar
+ return {height,edge,wet:height<seaLevel,b}
 }
 export const L=1080, step=1/60, clamp=(v,a,b)=>Math.max(a,Math.min(b,v))
 const lowLanes=[[105,1,2.45],[337,-1,2.7],[516,1,2.3],[761,-1,2.6]]
@@ -97,7 +121,10 @@ function point(s){
   const a=rad(s),r=161+16*Math.cos(3*a)+7*Math.sin(5*a)
   return [r*Math.sin(a),.94*r*Math.cos(a)]
  }
- const a=rad(s), r=165+14*Math.sin(3*a)**2+10*Math.sin(5*a)*Math.sin(a)
+ const a=rad(s), originalRadius=165+14*Math.sin(3*a)**2+10*Math.sin(5*a)*Math.sin(a)
+ // Push the Dock exit seaward and spread the left turn over a longer arc.
+ const blend=(center,span)=>Math.max(0,1-((s-center)/span)**2)**3
+ const r=originalRadius+(180-originalRadius)*.6*blend(270,100)+4*blend(252,90)
  return [r*Math.sin(a),r*Math.cos(a)]
 }
 function smooth(t){t=clamp(t,0,1);return t*t*(3-2*t)}
@@ -112,11 +139,11 @@ function hill(s,center,radius){
  return Math.abs(s-center)>=radius?0:Math.cos((s-center)*Math.PI/(2*radius))**2
 }
 function bankSlope(s){
- return .39*hill(s,140,57)-.32*hill(s,232,49)+.46*hill(s,462,92)-.36*hill(s,570,72)+.42*hill(s,772,75)-.43*hill(s,960,85)
+ return .39*hill(s,140,57)-.19*hill(s,191,35)+.40*hill(s,270,73)+.46*hill(s,462,92)-.36*hill(s,570,72)+.42*hill(s,772,75)-.43*hill(s,960,85)
 }
 export function surface(s,b){
  const f=split(s)
- const main=2.1+13*hill(s,151,78)+9*hill(s,244,62)+17*hill(s,765,88)+22*hill(s,943,110)
+ const main=2.1+13*hill(s,151,78)+5*hill(s,260,79)+17*hill(s,765,88)+22*hill(s,943,110)
  return main*(1-f)+(b==='water'?.05:6+23*hill(s,494,113))*f
 }
 export function pose(distance,d=0,b='road'){
@@ -188,7 +215,7 @@ function forestContact(c,assisted,emit){
    c.obstacleSlide=.52
   }
   if(!c.hit&&(!h.rock||speed>1)){
-   c.hit=.42;c.skid=h.rock?.16:.26;c.damage=Math.min(12,c.damage+(speed>17?2:1))
+   c.hit=.42;c.skid=h.rock?.16:.26;c.damage=Math.min(maxVehicleDamage,c.damage+(speed>17?2:1))
    emit(c,'hit')
   }
   return
@@ -211,7 +238,7 @@ export function create(types){
  distance:-(id<2?7:1),d:(id%2?1:-1)*3.3,v:0,yaw:0,slide:0,steer:0,
  chain:0,chainTime:0,driftTime:0,driftSide:0,airTurn:0,jumpMeters:0,jumpGain:0,jumpLabel:0,
  branch:'main',wet:false,flow:1,pulse:0,pressed:false,hit:0,clean:true,
- damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,saved:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
+ damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
  }))
 }
 export function ai(c){
@@ -264,7 +291,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const edge=terrain.edge>0
  const bike=c.type==='bike',base=tune.base/3.6*(bike?1.07:sled?.94:1)
  c.dirt=!!terrain.dirt
- let max=(edge?base*(wet?tune.water:.83):wet?base*(forest?(sled?.96:.74):(sled?.87:.69))+(forest?0:c.flow>0?15:-7):base)*(1-.05*c.damage/12)
+ let max=(edge?base*(wet?tune.water:.83):wet?base*(forest?(sled?.96:.74):(sled?.87:.69))+(forest?0:c.flow>0?15:-7):base)*(1-.05*c.damage/maxVehicleDamage)
  c.skid=Math.max(0,c.skid-dt)
  c.obstacleSlide=Math.max(0,(c.obstacleSlide||0)-dt)
  c.draftTarget=null
@@ -333,8 +360,11 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const push=powered&&!assisted?delta(heading,c.travelHeading??heading):0
  const longitudinal=c.v+drive*dt*Math.cos(push),lateral=drive*dt*Math.sin(push)
  if(lateral&&Math.abs(c.v)>.1){
-  c.travelHeading+=Math.atan2(lateral*Math.sign(c.v),longitudinal*Math.sign(c.v))
-  c.v=Math.sign(c.v)*Math.hypot(longitudinal,lateral)
+  // The signed speed and heading must use the direction after acceleration.
+  // Reusing the old sign can rotate the heading almost 180° as speed crosses zero.
+  const direction=longitudinal===0?Math.sign(c.v):Math.sign(longitudinal)
+  c.travelHeading+=Math.atan2(lateral*direction,longitudinal*direction)
+  c.v=direction*Math.hypot(longitudinal,lateral)
  }else c.v=longitudinal
  if(!c.air){
   const x=lane(s,c.branch)+c.d
@@ -359,6 +389,22 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const k=delta(next,a), speed=Math.min(1,Math.abs(c.v)/6)
  // Bicycle model. Reduce lock as speed rises and use the same angle for the mesh.
  const wheelbase=c.type==='miata'?2.42:2.84
+ let frontGrip=1
+ if(!forest&&!sled&&terrain.edge>-3){
+  const forward=c.type==='miata'?1.21:1.63
+  const offsets=c.type==='miata'?[-.82,.82]:[0]
+  const x=lane(s,c.branch)+c.d
+  const contacts=c.frontContacts??=[]
+  frontGrip=offsets.reduce((sum,offset,index)=>{
+   const wheel=manualMove(s,x,heading+Math.atan2(offset,forward),Math.hypot(offset,forward))
+   const floor=ground(s+wheel.ds,wheel.x).height
+   const previous=contacts[index]
+   const predicted=previous?previous.height+(previous.velocity-tune.gravity*dt)*dt:floor
+   const height=c.ghost>.73?floor:Math.max(floor,predicted)
+   contacts[index]={height,velocity:!previous||c.ghost>.73?0:clamp((height-previous.height)/dt,-30,12)}
+   return sum+1-clamp((height-floor-.045)/.23,0,1)
+  },0)/offsets.length
+ }else c.frontContacts=undefined
  c.frontAngle=sled?0:Math.atan(command*wheelbase*(bike?2.25:c.type==='miata'?2:1.8)/Math.max(8,Math.abs(c.v)))
  const fanTurn=command*speed*1.15+(leftThrust-rightThrust)*.527*.16
  // A small midair correction changes the nose more than the flight path.
@@ -367,11 +413,11 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const wheelTurn=sled?fanTurn:c.v*Math.tan(c.frontAngle)/wheelbase
  // Rotate the tail on entry, then ease steering as slip builds to avoid a spin.
  const catchSlide=sliding?clamp((Math.abs(signedSlip)-.36)/.29,0,1):0
- const steering=c.air?airInput:dt*(wheelTurn*(1-.65*catchSlide)+entry*turn*.64*sensitivity)
+ const steering=c.air?airInput:dt*(wheelTurn*(1-.65*catchSlide)+entry*turn*.64*sensitivity)*frontGrip
  c.yaw=assisted?clamp(c.yaw+steering-dt*(c.yaw*2.9+k*c.v*.62),-1.45,1.45):delta(c.yaw+steering,0)
  const grit=tune.grip*(c.trailPower?1:c.dirt?(sled?.82:.55):1)
  const rearLoad=!sled&&c.v>tune.speed&&!counter?Math.max(0,c.power)**2*Math.abs(lock):0
- const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*(wet?.7:sled?.85:1)*(1-.26*rearLoad)
+ const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*(wet?.7:sled?.85:1)*(1-.26*rearLoad)*(.35+.65*frontGrip)
  if(assisted){
   c.travelHeading=undefined
   if(c.air)c.slide+=airInput*.45*c.v
@@ -400,12 +446,12 @@ export function tick(cars,inputs,time,emit=()=>{}){
  if(assisted)c.d+=c.slide*dt
  else c.d=move.x-lane(wrap(c.distance),c.branch)
  if(!c.finish&&!c.ghost&&c.branch==='main'&&ds>0&&c.air<1.9){
-  watches.forEach(([at,offset],id)=>{
+  badges.forEach(([at,offset],id)=>{
    const line=(lap-1)*L+at
    if(prev<line&&c.distance>=line&&!c.collected.has(id)&&Math.abs(c.d-offset)<1.85){
     c.collected.add(id)
-    c.saved+=watchSeconds
-    emit(c,'watch')
+    c.points+=badgePoints
+    emit(c,'badge')
    }
   })
  }
@@ -431,6 +477,27 @@ export function tick(cars,inputs,time,emit=()=>{}){
   c.branch=g.b;c.d=x-lane(at,c.branch)
  }
  if(!assisted)c.yaw=delta(a+c.yaw,bearing(at,c.branch))
+ const guardrail=forest?null:breakwaterGuardrails.find(rail=>at>=rail.start&&at<=rail.end)
+ if(guardrail){
+  const railX=width(at)+guardrail.offset
+  const clearance=bike?.65:1.15
+  const limit=railX-clearance
+  // Catch cars overlapping the road-facing side, including low jumps.
+  if(x>limit&&x<railX+clearance&&terrain.height+c.air<ground(at,railX).height+guardrailHeight(guardrail,at)){
+   c.d=x=limit
+   g=ground(at,x)
+   c.slide=Math.min(0,c.slide)
+   if(!assisted){
+    const tangent=pose(at,x).a
+    const outward=Math.sin(delta(c.travelHeading,tangent))
+    if(outward>0){
+     c.v*=1-.2*outward
+     c.travelHeading=tangent+(Math.cos(delta(c.travelHeading,tangent))<0?Math.PI:0)
+     c.yaw*=.8
+    }
+   }
+  }
+ }
  if(forest&&!c.ghost&&!c.finish){
   forestContact(c,assisted,emit)
   at=wrap(c.distance);g=ground(at,c.d)
@@ -443,9 +510,10 @@ export function tick(cars,inputs,time,emit=()=>{}){
  }
  c.offRoad=g.edge>0
  const checkpoints=forest?[lap*L]:[(lap-1)*L+340,(lap-1)*L+660,lap*L]
- if(ds>0&&c.offRoad)for(const checkpoint of checkpoints){
-  if(prev<checkpoint&&c.distance>=checkpoint){
-   c.penalty+=1
+ if(!c.finish&&ds>0&&c.offRoad)for(const checkpoint of checkpoints){
+  if(prev<checkpoint&&c.distance>=checkpoint&&checkpoint>c.lastMissedCheckpoint){
+   c.lastMissedCheckpoint=checkpoint
+   c.penalty+=checkpointPenalty
    c.clean=false
    emit(c,'penalty')
   }
@@ -455,9 +523,10 @@ export function tick(cars,inputs,time,emit=()=>{}){
   c.d=0;c.slide=c.yaw=0;c.travelHeading=undefined;c.v=Math.max(0,c.v*.43);c.ghost=.75;c.pulse=0;c.offRoad=false;c.drifting=false;c.cam=undefined;emit(c,'reset')
  }
  // Keep upward velocity when the ground rolls away under the chassis.
- const floor=ground(at,lane(at,c.branch)+c.d).height
+ const contact=ground(at,lane(at,c.branch)+c.d),floor=contact.height
  const rise=(floor-terrain.height)/dt
  const height=terrain.height+c.air+c.vy*dt-.5*tune.gravity*dt*dt
+ const dropOff=!forest&&!sled&&contact.edge>0&&rise<c.vy-.85
  c.jumpLabel=Math.max(0,c.jumpLabel-dt)
  if(c.air&&c.ghost<=.73){
   const previous=c.jumpMeters
@@ -470,13 +539,15 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.impact=Math.max(0,c.impact-4*dt)
  if(c.ghost>.73){
   c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=c.chain=c.chainTime=0;c.drift=0
- }else if(height>floor&&(c.air>0||c.vy>1.4&&(!forest||height-floor>.006))){
+ }else if(height>floor&&(c.air>0||dropOff||c.vy>1.4&&(!forest||height-floor>.006))){
   if(!c.air)c.airTurn=c.jumpMeters=c.jumpGain=c.jumpLabel=0
   c.air=height-floor;c.vy-=tune.gravity*dt
   c.drift=0;c.drifting=false
  }else{
   if(c.air>0&&rise-c.vy>3){
-   c.impact=clamp((rise-c.vy)/10,0,1);emit(c,'land')
+   c.impact=clamp((rise-c.vy)/10,0,1)
+   const dust=!g.wet&&c.jumpMeters>=6?c.impact:0
+   emit(c,'land',undefined,dust)
   }
   c.vy=clamp(rise,-14,11);c.air=0
  }
@@ -519,12 +590,12 @@ export function tick(cars,inputs,time,emit=()=>{}){
   for(const [r,weight,dir] of [[c,a,sign],[o,b,-sign]]){
    if(r.hit)continue
    r.hit=.44;r.skid=.36;r.yaw+=dir*weight*Math.min(.52,closing*.043)
-   r.damage=Math.min(12,r.damage+(closing>10?3:closing>5?2:1))
+   r.damage=Math.min(maxVehicleDamage,r.damage+(closing>10?3:closing>5?2:1))
    emit(r,'hit')
   }
  }
  }
- ;[...cars].sort((a,b)=>a.finish&&b.finish?netTime(a)-netTime(b)||a.finish-b.finish:a.finish?-1:b.finish?1:b.distance-a.distance).forEach((c,j)=>c.place=j+1)
+ ;[...cars].sort((a,b)=>a.finish||b.finish?compareResults(a,b):b.distance-a.distance).forEach((c,j)=>c.place=j+1)
 }
 
 

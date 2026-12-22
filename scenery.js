@@ -1,3 +1,5 @@
+import * as coast from './coast.js'
+import {pose,lane,seaLevel,L} from './sim.js'
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -62,7 +64,7 @@ function backdrop(scene, rand) {
     cloud.renderOrder=11;
     cloud.position.set(635*Math.sin(a),w*.15+rand()*58,635*Math.cos(a));
     cloud.lookAt(0,cloud.position.y,0);
-    scene.add(cloud);
+    if(i<1 || i>5)scene.add(cloud);
   }
 
   const grain=paint(256,g=>{
@@ -72,41 +74,73 @@ function backdrop(scene, rand) {
     }
   });
   grain.colorSpace=THREE.NoColorSpace;
-  const ocean=new THREE.Mesh(new THREE.PlaneGeometry(1500,1500),new THREE.ShaderMaterial({
-    uniforms:{clock:{value:0},grain:{value:grain}},
-    vertexShader:`
-      varying vec3 world;
-      void main(){
-        world=(modelMatrix*vec4(position,1.)).xyz;
-        gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
-      }`,
-    fragmentShader:`
-      varying vec3 world;
-      uniform float clock;
-      uniform sampler2D grain;
-      void main(){
-        vec2 p=world.xz;
-        float d=distance(cameraPosition,world);
-        float t=clock*.13;
-        float v=texture2D(grain,p*.00065+vec2(t*.01,0.)).r;
-        vec2 q=p*vec2(.0015,.004)+vec2(v*.002,t*.005);
-        float f=texture2D(grain,q).r*.68+texture2D(grain,q.yx*2.3-vec2(.02*t,.0)).r*.32;
-        vec3 c=mix(vec3(.003,.105,.21),vec3(.0,.50,.51),.3*v+.38*step(.45,f)+.28*step(.57,f));
-        c=mix(c,vec3(.29,.91,.94),smoothstep(.675,.71,f));
-        c+=vec3(2.7,2.35,1.7)*smoothstep(.71,.77,f);
-        vec3 reflected=reflect(normalize(world-cameraPosition),normalize(vec3((v-.5)*.42,1.,(f-.5)*.58)));
-        c+=vec3(3.,2.5,1.7)*pow(max(dot(reflected,normalize(vec3(-.69,1.,1.51))),0.),64.);
-        c=mix(c,vec3(.53,.79,.96),.32*pow(1.-abs(reflected.y),5.));
-        c=mix(c,vec3(.22,.67,.85),smoothstep(90.,540.,d));
-        gl_FragColor=vec4(c,1.);
-        #include <colorspace_fragment>
-      }`
-  }));
+  // Bake the shelf and the channel into a world-space tint mask once.
+  const shelf=paint(1024,g=>{
+    g.translate(512,512);g.scale(2,-2)
+    g.fillStyle='black';g.fillRect(-256,-256,512,512)
+    g.lineJoin='round';g.lineCap='round'
+    for(const branch of ['road','water']){
+      g.beginPath()
+      for(let s=0;s<=L;s+=2){
+        const p=pose(s,s>=340&&s<=660?lane(s,branch):0)
+        g.lineTo(p.x,p.z)
+      }
+      for(const [width,value] of [[68,48],[55,92],[47,156],[40,230]]){
+        g.lineWidth=width;g.strokeStyle='rgb('+value+',0,0)';g.stroke()
+      }
+    }
+    g.beginPath()
+    for(let s=366;s<=634;s+=2){
+      const p=pose(s,lane(s,'water'))
+      g.lineTo(p.x,p.z)
+    }
+    for(const [width,value] of [[18,65],[15,128],[13,190],[10,255]]){
+      g.lineWidth=width;g.strokeStyle='rgb(230,'+value+',0)';g.stroke()
+    }
+  })
+  shelf.colorSpace=THREE.NoColorSpace
+  shelf.wrapS=shelf.wrapT=THREE.ClampToEdgeWrapping
+  const clock={value:0}
+  const sea=new THREE.MeshLambertMaterial()
+  sea.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,{clock,grain:{value:grain},shelf:{value:shelf}})
+    shader.vertexShader='varying vec3 seaPosition;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      seaPosition=(modelMatrix*vec4(position,1.)).xyz;
+    `)
+    shader.fragmentShader='varying vec3 seaPosition; uniform float clock; uniform sampler2D grain,shelf;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+      vec2 p=seaPosition.xz;
+      vec3 eye=normalize(cameraPosition-seaPosition);
+      float distanceFade=smoothstep(15.,160.,distance(cameraPosition,seaPosition));
+      vec2 drift=vec2(.15,-.22)*clock;
+      float swell=texture2D(grain,(p+drift)*vec2(.00032,.00074)).r;
+      vec2 warped=p+vec2(1.6,2.9)*(swell-.5);
+      vec2 bands=texture2D(shelf,warped/512.+.5).rg;
+      float wave=texture2D(grain,(warped-drift)*vec2(.00073,.0056)).r;
+      float ripple=texture2D(grain,(p+drift)*vec2(.002,.014)).r;
+      float crest=.58*wave+.23*ripple+.19*swell;
+      float aa=max(.014,fwidth(crest)*.65);
+      vec3 waterInk=mix(vec3(.002,.095,.17),vec3(.003,.43,.42),bands.r);
+      waterInk=mix(waterInk,vec3(.003,.153,.235),bands.g);
+      float brush=smoothstep(.56-aa,.56+aa,crest);
+      waterInk+=vec3(.006,.092,.082)*brush*(1.-bands.g*.73);
+      waterInk*=.84+.21*smoothstep(.32,.42,swell);
+      float sunPath=pow(max(dot(normalize(eye.xz),vec2(.42,-.9075)),0.),12.);
+      float glitter=smoothstep(.78-aa,.78+aa,crest+.07*sunPath);
+      waterInk+=mix(vec3(.18,.40,.38),vec3(1.6,1.02,.44),sunPath)*glitter*(1.-distanceFade);
+      waterInk=mix(waterInk,vec3(.11,.54,.63),distanceFade*.65);
+      // Use the renderer's shadowed light to anchor vehicles to the water.
+      outgoingLight=waterInk*mix(.50,1.,smoothstep(.36,.90,outgoingLight.r));
+      #include <opaque_fragment>
+    `)
+  }
+  const ocean=new THREE.Mesh(new THREE.PlaneGeometry(1500,1500),sea);
+  ocean.receiveShadow=true;
   ocean.renderOrder=9;
   ocean.rotation.x=-Math.PI/2;
-  ocean.position.y=-.6;
+  ocean.position.y=seaLevel;
   scene.add(ocean);
-  return time=>{ocean.material.uniforms.clock.value=time};
+  return time=>{clock.value=time};
 }
 
 export function scenery(scene,track) {
@@ -172,7 +206,7 @@ export function scenery(scene,track) {
     for(let i=0;i<h;i+=1.4)box(x,y+i,z+r+1,1.7,.16,.16,amber,false);
     for(const side of [-.8,.8])box(x+side,top-h*.5,z+r+1,.19,h,.19,ink,false);
   };
-  function plant(x,z,s) {
+  function plant(x,z,s,landmark=false) {
     const group=new THREE.Group();
     box(0,2,0,64,10,43,ivory);
     box(0,.2,0,65,3,44,steel);
@@ -196,7 +230,22 @@ export function scenery(scene,track) {
         box(side*21+i*2.8,4+h,14.8,1.9,2.6,.1,0x25829a,false);
       }
     }
-    stack(0,0,7,12,39);
+    stack(landmark?-8:0,landmark?-4:0,7,landmark?9:12,landmark?34:39);
+    if(landmark){
+      // A single broad intake joins the tower and the low pump hall.
+      const start=V(-8,26,-4),elbow=V(12,26,8),end=V(30,11,17);
+      tube(start,elbow,2.55,steel,14,2.55,true);
+      tube(elbow,end,2.55,ivory,14,2.55,true);
+      add(new THREE.IcosahedronGeometry(2.55,1),elbow,steel);
+      for(const [a,b] of [[start,elbow],[elbow,end]]){
+        const axis=b.clone().sub(a).normalize();
+        for(const fraction of [.14,.51,.86]){
+          const p=a.clone().lerp(b,fraction);
+          tube(p,p.clone().addScaledVector(axis,.38),2.8,ink,14,2.8,true);
+        }
+      }
+      box(19,13,10,1.8,25,2,red);
+    }
     flush(group);
     group.position.set(x,0,z);
     group.rotation.y=Math.atan2(x,z)+(Math.hypot(x,z)>200?Math.PI:0);
@@ -221,7 +270,7 @@ export function scenery(scene,track) {
   flush();
 
   // A gatehouse on the far headland is the visual anchor on the grid.
-  plant(192,191,1.32);
+  plant(202,209,1.08,true);
   const rotors=[];
   function turbine(x,y,z,scale) {
     const pole=V(x,y+42*scale,z);
@@ -246,22 +295,36 @@ export function scenery(scene,track) {
     flush(rotor);
     rotors.push([rotor,rand()*TAU,.52+rand()*.19]);
   }
-  for(const [start,length,dist] of [[.38,1.04,314],[1.89,.81,281],[3.03,.93,327],[4.53,1.06,302],[5.9,.31,307]]){
-    const height=t=>24+25*Math.sin(Math.PI*t)+7*Math.cos(t*14);
-    for(let j=0;j<length*30;j++){
-      const t=j/(length*30),a=start+t*length;
-      const r=dist+rand()*33;
-      const x=r*Math.sin(a),z=r*Math.cos(a),h=height(t)+rand()*6;
-      const top=V(x,h,z),radius=14+rand()*16;
-      tube(V(x*.96,-9,z*.96),top,radius*1.26,[0xdbbeac,0xc5b8bb,0xffe0c3][j%3],6,radius);
-      tube(top,V(x,h+4,z),radius+.25,j%2?0x84bb38:0xa8c745,6,radius*.88);
-      add(new THREE.DodecahedronGeometry(5+rand()*8),V(x*.86,0,z*.86),0x64637a);
-    }
-    flush();
-    for(let j=0;j<Math.ceil(length*3);j++) {
-      const t=(j+.5)/Math.ceil(length*3),a=start+t*length;
-      turbine((dist+11)*Math.sin(a),height(t)+5,(dist+11)*Math.cos(a),.86+rand()*.46);
-    }
+  const cliffs=new THREE.BufferGeometry();
+  const positions=[],colors=[];
+  const palette=coast.palette.map(hex=>new THREE.Color('#'+hex));
+  coast.indices.forEach((index,i)=>{
+    const start=index*3;
+    positions.push(coast.positions[start],coast.positions[start+1],coast.positions[start+2]);
+    palette[coast.shades[Math.floor(i/3)]].toArray(colors,colors.length);
+  });
+  cliffs.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  cliffs.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  const rock=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
+  rock.onBeforeCompile=shader=>{
+    shader.vertexShader='varying vec3 rockPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nrockPoint=position;');
+    shader.fragmentShader='varying vec3 rockPoint;\n'+shader.fragmentShader.replace('#include <color_fragment>',`
+      #include <color_fragment>
+      vec3 p=rockPoint;
+      float strata=p.y*.19+p.x*.009+sin(p.z*.061)*.28+sin(p.x*.12+p.z*.07)*.06;
+      float sketch=sin(dot(p,vec3(.29,.53,.41)))*sin(dot(p,vec3(.83,-.24,.49)));
+      float wear=smoothstep(-.55,.52,sin(p.x*.071+p.z*.086+p.y*.14)+.31*sketch);
+      float line=(1.-smoothstep(.018,.071,abs(fract(strata)-.43)))*wear;
+      float lip=(1.-smoothstep(.012,.065,abs(fract(strata)-.51)))*wear;
+      float fade=1.-smoothstep(130.,480.,distance(cameraPosition,p));
+      float bands=smoothstep(.46,.51,fract(strata*.48))-.5;
+      diffuseColor.rgb*=1.+fade*(bands*.13-line*.23+lip*.17+sketch*.024);
+    `);
+  };
+  scene.add(new THREE.Mesh(cliffs,rock));
+  for(const [a,r,h] of [[.63,343,28],[1.17,344,36],[2.21,289,41],[3.22,331,32],[3.61,329,49],[4.96,306,43],[5.26,308,41]]){
+    turbine(r*Math.sin(a),h,r*Math.cos(a),1);
   }
   return time=>{
     sea(time);

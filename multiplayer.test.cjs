@@ -33,7 +33,8 @@ async function run(){
       const c=m.cars[window.seat]
       window.car=c
       if(window.historyLog.at(-1)!==c.lap)window.historyLog.push(c.lap)
-      window.times=m.cars.map(a=>a.finish-a.saved)
+      window.times=m.cars.map(a=>a.finish)
+      window.scores=m.cars.map(a=>a.score)
      }
      if(m.kind==='end')window.result=m
     })
@@ -88,12 +89,13 @@ return {gas:speed/(tune.base/3.6),turn:Math.sign(turn)*Math.pow(Math.abs(turn),.
  }
  const results=await Promise.all(pages.map(async p=>{
   await p.waitForFunction(()=>!!window.result)
-  const r=await p.evaluate(()=>({result:window.result,laps:window.historyLog,times:window.times,seat:window.seat,ui:document.querySelector('#scores').innerText}))
+  const r=await p.evaluate(()=>({result:window.result,laps:window.historyLog,times:window.times,scores:window.scores,seat:window.seat,ui:document.querySelector('#scores').innerText}))
   console.log(r)
   assert.deepEqual(r.laps,[1,2,3]);assert.ok(r.times.every(t=>t>0))
   return r
  }))
  assert.deepEqual(results[0].times,results[1].times)
+ assert.deepEqual(results[0].scores,results[1].scores)
  const expected=rate([[rating()],[rating()]],{rank:[1,2]})
  for(const r of results){
   const i=r.result.order.indexOf(r.seat)
@@ -102,7 +104,7 @@ return {gas:speed/(tune.base/3.6),turn:Math.sign(turn)*Math.pow(Math.abs(turn),.
   assert.equal(p.races,1)
   assert.deepEqual(p.skill,expected[i][0])
   assert.ok(r.ui.includes('Elo '+p.elo)&&r.ui.includes('OpenSkill '+p.skill.mu.toFixed(1)))
-  assert.ok(r.times[r.result.order[0]]<r.times[r.result.order[1]])
+  assert.ok(r.scores[r.result.order[0]]>=r.scores[r.result.order[1]])
  }
  await Promise.all(pages.map(p=>p.click('#exit').then(()=>p.click('#solo'))))
  await stop();await start()

@@ -1,4 +1,4 @@
-import {raceCourse,create,tick,step,hazards,skeletons,netTime} from './sim.js'
+import {raceCourse,create,tick,step,hazards,skeletons,compareResults,raceScore} from './sim.js'
 
 export function runRace({roster,forest},post,fail=e=>{throw e}){
 const activate=raceCourse(forest)
@@ -20,18 +20,13 @@ function state(){
  const trees=[]
  if(forest)hazards.forEach((h,i)=>{if(h.fall)trees.push([i,h.fall,h.dir])})
  post({kind:'state',time:frame*step,deadline,trees,bones:skeletons.map(s=>s.cooldown),
-  cars:cars.map(({lastLog,collected,...c})=>({...c,collected:[...collected]})),events:events.splice(0)})
+  cars:cars.map(({lastLog,collected,...c})=>({...c,score:raceScore(c),collected:[...collected]})),events:events.splice(0)})
 }
 function end(cancel=false){
  if(ended)return
  ended=true
  clearInterval(timer)
- const order=[...cars].sort((a,b)=>{
-  if(a.finish&&b.finish)return netTime(a)-netTime(b)||a.finish-b.finish
-  if(a.finish||b.finish)return a.finish?-1:1
-  if(a.left||b.left)return (b.left||Infinity)-(a.left||Infinity)
-  return b.distance-a.distance
- }).map(c=>c.id)
+ const order=[...cars].sort(compareResults).map(c=>c.id)
  state()
  post({kind:'end',order:cancel?null:order})
 }

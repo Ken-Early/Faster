@@ -1,4 +1,4 @@
-import {finishScale} from './vehicles.js'
+import {finishScale,daylight} from './vehicles.js'
 import * as T from 'three'
 
 // Linear HDR sky, bright sun or moon, and a broken horizon for reflections.
@@ -65,14 +65,21 @@ export function graphics(renderer,scene,camera,sun){
     }
     rgb*=1.-ao*.115*occlusion;
     float l=dot(rgb,vec3(.21,.72,.07));
-    float band=fract(sqrt(max(l,0.))*5.);
-    rgb*=1.+min(ink,1.5)*.39*(smoothstep(.37,.63,band)-band);
+    float band=fract(sqrt(max(l,0.))*4.);
+    float strength=min(ink,1.4);
+    rgb*=1.+strength*.52*(smoothstep(.41,.59,band)-band);
+    // Split the print palette between cool shadow ink and warm paper.
+    float lit=smoothstep(.045,.52,l);
+    vec3 cool=mix(vec3(.71,.84,1.13),vec3(.93,.83,1.18),night);
+    vec3 warm=mix(vec3(1.14,1.025,.87),vec3(1.09,1.035,.95),night);
+    rgb*=mix(vec3(1.),mix(cool,warm,lit),strength*.8);
     // Rotated print screen in shaded midtones, fading into distant fog.
     vec2 printUV=mat2(.866,.5,-.5,.866)*gl_FragCoord.xy*min(.2,pixel.y*240.);
-    float dots=1.-smoothstep(.12,.31,length(fract(printUV)-.5));
-    float shade=smoothstep(.01,.07,l)*(1.-smoothstep(.13,.46,l));
-    rgb*=1.-dots*shade*.24*min(ink,1.6)*(1.-smoothstep(36.,100.,z));
-    rgb=mix(rgb,vec3(.004,.003,.012),edge*min(ink,1.)*(1.-smoothstep(30.,mix(148.,82.,night),z)));
+    float dots=1.-smoothstep(.11,.32,length(fract(printUV)-.5));
+    float shade=smoothstep(.008,.035,l)*(1.-smoothstep(.065,.23,l));
+    float hatch=1.-smoothstep(.04,.22,abs(fract(printUV.x-.35*printUV.y)-.5));
+    rgb*=1.-(dots*.31+hatch*.16*(1.-lit))*shade*strength*(1.-smoothstep(20.,64.,z));
+    rgb=mix(rgb,vec3(.001,.0007,.003),edge*min(ink,1.)*(1.-smoothstep(30.,mix(148.,82.,night),z)));
    }
    if(bloom>0.){
     vec3 glow=textureLod(imageMap,v,2.6).rgb*.6+textureLod(imageMap,v,4.3).rgb*.4;
@@ -117,6 +124,7 @@ export function graphics(renderer,scene,camera,sun){
   }
  }
  function course(dark){
+  daylight.value=dark?0:1
   uniforms.night.value=+dark
   key.copy(sun.position).normalize().multiplyScalar(70)
   right.crossVectors(camera.up,key).normalize();up.crossVectors(key,right).normalize()
