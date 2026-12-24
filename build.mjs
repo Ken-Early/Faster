@@ -4,7 +4,7 @@ const imports={three:data('vendor/build/three.module.min.js'),'cannon-es':data('
 for(const pkg of ['three.quarks','quarks.core'])imports[pkg]=data('node_modules/'+pkg+'/dist/'+pkg+'.esm.js')
 const embankmentPaint=data('concept-art/embankment-runtime.jpg','image/jpeg')
 imports['faster/embankment-paint.js']='data:text/javascript;base64,'+Buffer.from('export default '+JSON.stringify(embankmentPaint)).toString('base64')
-for(const name of ['lighting','sim','audio','vehicles','spindle-kit','miata-kit','track','embankments','coast','scenery','forest','suspension','roadlife','game']){
+for(const name of ['lighting','sim','audio','vehicles','spindle-kit','miata-kit','bellows-kit','track','embankments','coast','scenery','forest','suspension','roadlife','game']){
  let source=readFileSync(name+'.js','utf8').replace(/from (['"])\.\//g,'from $1faster/')
  if(name==='audio')source=source.replace(/'(audio\/(?:\w+\/)*\w+\.(mp3|wav))'/g,(_,file,ext)=>JSON.stringify(data(file,ext==='wav'?'audio/wav':'audio/mpeg')))
  imports['faster/'+name+'.js']='data:text/javascript;base64,'+Buffer.from(source).toString('base64')

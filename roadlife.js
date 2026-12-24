@@ -287,13 +287,20 @@ export function makeRoadLife(scene){
   batchVFX.visible=true
   batchVFX.update(dt)
  }
- function detach(mesh,c,index){
-  const copy=mesh.clone(),body=new C.Body({mass:3,linearDamping:.18,angularDamping:.4})
+ function detach(mesh,c,index,towHook=false){
+  const copy=mesh.clone(),body=new C.Body({mass:towHook?.45:3,linearDamping:.18,angularDamping:.4})
   copy.material=mesh.material.clone()
+  if(copy.material.alphaHash)copy.material.opacity=1
   copy.material.onBeforeCompile=mesh.material.onBeforeCompile
   copy.material.emissive.setHex(0xff190e)
   const size=mesh.geometry.boundingBox.getSize(new T.Vector3())
-  body.addShape(new C.Box(new C.Vec3(...size.toArray().map(v=>Math.max(.05,v*.38)))))
+  if(towHook){
+   // Approximate the two legs and the bottom crossbar, leaving the opening clear.
+   for(const x of [-.064,.064]){
+    body.addShape(new C.Box(new C.Vec3(.026,.071,.035)),new C.Vec3(x,.017,-.005))
+   }
+   body.addShape(new C.Box(new C.Vec3(.069,.026,.027)),new C.Vec3(0,-.066,.02))
+  }else body.addShape(new C.Box(new C.Vec3(...size.toArray().map(v=>Math.max(.05,v*.38)))))
   const lateral=lane(wrap(c.distance),c.branch)+c.d
   const center=pose(c.distance,lateral),next=pose(c.distance+.1,lateral)
   const scale=Math.max(.3,Math.hypot(next.x-center.x,next.z-center.z)*10)
@@ -315,8 +322,12 @@ export function makeRoadLife(scene){
   pieces.push({body,copy,age:0,rest:.13+Math.min(.25,size.y*.25)})
  }
  function damage(m,c,dt,travel,clock){
-  m.userData.panels.forEach((mesh,i)=>{
-   const state=c.damage-i*2
+  m.userData.towHooks?.forEach((hook,i)=>{
+   const attached=c.damage<3+i*2
+   if(!attached&&hook.visible)detach(hook,c,i,true)
+   hook.visible=attached
+  })
+  function damagePanel(mesh,i,state,lastPanel=false){
    const rest=mesh.userData.rest??=mesh.position.clone()
    const compression=travel[i%4]
    const loose=state>=3
@@ -350,10 +361,13 @@ export function makeRoadLife(scene){
    mesh.material.color.setHex(loose?0xa38978:0xffffff)
    if(state>=5&&mesh.visible){
     detach(mesh,c,i)
-    if(i===m.userData.panels.length-1)c.burnUntil=clock+3
+    if(lastPanel)c.burnUntil=clock+3
    }
    mesh.visible=state<5
-  })
+  }
+  const panels=m.userData.panels
+  panels.forEach((mesh,i)=>damagePanel(mesh,i,c.damage-i*2,i===panels.length-1))
+  m.userData.fanBraces?.forEach((mesh,i)=>damagePanel(mesh,i,c.damage-2-i*2))
   burn(m,c,clock)
  }
  const crabs=[]

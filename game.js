@@ -445,6 +445,41 @@ function updateModel(c,dt){
  }plume.instanceMatrix.needsUpdate=true
  }
 }
+const cameraOpponent=new T.Vector3(),cameraPlayer=new T.Vector3(),behindPlayer=new T.Vector3()
+function fadeCameraObstructions(player,forward,dt,preview){
+ const active=!preview&&['grid','race','paused','results'].includes(mode)
+ camera.updateMatrixWorld()
+ cameraPlayer.copy(player.position).applyMatrix4(camera.matrixWorldInverse)
+ for(const car of cars){
+  const model=models[car.id]
+  let target=1
+  if(active&&model!==player&&model.visible){
+   behindPlayer.subVectors(model.position,player.position)
+   cameraOpponent.copy(model.position)
+   cameraOpponent.y+=.65
+   cameraOpponent.applyMatrix4(camera.matrixWorldInverse)
+   const depth=-cameraOpponent.z
+   const radius=car.type==='bellows'?1.5:car.type==='bike'?.95:1.3
+   if(behindPlayer.dot(forward)<-.25&&depth+radius>.1&&depth< -cameraPlayer.z+.25){
+    const distance=Math.max(.65,depth)
+    // Measure the part of the screen covered by a close rival around the
+    // center of the chase view. Near-plane intersections fade early.
+    const halfHeight=distance*Math.tan(camera.fov*Math.PI/360)
+    const halfWidth=halfHeight*camera.aspect
+    const x=Math.abs(cameraOpponent.x/halfWidth)
+    const y=Math.abs(cameraOpponent.y/halfHeight+.32)
+    const overlapX=clamp(.69+radius/halfWidth-x,0,1.38)
+    const overlapY=clamp(.66+radius/halfHeight-y,0,1.32)
+    const coverage=overlapX*overlapY/(1.38*1.32)
+    target=1-.79*T.MathUtils.smoothstep(coverage,.16,.58)
+   }
+  }
+  const previous=model.userData.cameraOpacity??1
+  const next=active?target+(previous-target)*Math.exp(-Math.max(dt,0)*(target<previous?23:8)):1
+  model.userData.cameraOpacity=Math.abs(next-target)<.005?target:next
+  model.userData.setCameraOpacity(model.userData.cameraOpacity)
+ }
+}
 function render(c,dt){
  const w=innerWidth,h=innerHeight,y=0
  const m=models[c.id],p=m.position.clone(),a=bearing(c.distance,c.branch)
@@ -481,6 +516,7 @@ function render(c,dt){
   camera.position.addScaledVector(r,.075*kick*Math.sin(elapsed*57))
  }
  camera.lookAt(look)
+ fadeCameraObstructions(m,f,dt,preview)
  const view=$('hud').firstElementChild
  if(view?.querySelector('.badge-sparkle')){
   camera.updateMatrixWorld()

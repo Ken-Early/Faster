@@ -1,3 +1,4 @@
+import bellowsKit from './bellows-kit.js'
 import * as THREE from 'three';
 import miataKit from './miata-kit.js'
 import spindleKit from './spindle-kit.js'
@@ -11,6 +12,12 @@ coverMap.generateMipmaps=true
 coverMap.minFilter=THREE.LinearMipmapLinearFilter
 coverMap.magFilter=THREE.LinearFilter
 coverMap.needsUpdate=true
+const bellowsRelief=new THREE.DataTexture(Uint8Array.from(atob(bellowsKit.relief),c=>c.charCodeAt(0)),128,128,THREE.RGFormat)
+bellowsRelief.wrapS=bellowsRelief.wrapT=THREE.RepeatWrapping
+bellowsRelief.generateMipmaps=true
+bellowsRelief.minFilter=THREE.LinearMipmapLinearFilter
+bellowsRelief.magFilter=THREE.LinearFilter
+bellowsRelief.needsUpdate=true
 const rimLip=0x171522;
 const podX=.677, podY=.866, podBand=0x111321;
 const pi = Math.PI, up = new THREE.Vector3(0,1,0);
@@ -249,7 +256,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
                sunlight=diffuseColor.rgb*mix(.24,1.08,smoothstep(.27,.68,upper))+reflected*.12
                  +vec3(1.,.82,.54)*(.14*edgeLight+.09*sunStreak);
              }else{
-               sunlight=diffuseColor.rgb*mix(.28,1.25,smoothstep(.3,.72,upper))+reflected*.10
+               sunlight=diffuseColor.rgb*mix(.30,1.22,smoothstep(.18,.82,upper))+reflected*.10
                  +vec3(.022,.031,.048)*upper;
              }
              nightEdge*=.2;
@@ -259,6 +266,25 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
            // Reserve a small gap below opaque scene alpha for vehicle print/AA.
            gl_FragColor.a=.984375*(1.-chargeInk);
          `)
+        if(hoverPaint!==null){
+          shader.uniforms.bellowsRelief={value:bellowsRelief}
+          shader.fragmentShader='uniform sampler2D bellowsRelief; uniform mat3 normalMatrix;\n'+shader.fragmentShader.replace(
+            '#include <normal_fragment_maps>',`
+            #include <normal_fragment_maps>
+            if(finishInfo.w< -5.5){
+              vec3 axis=abs(normalize(panelNormal));
+              vec3 weight=pow(axis,vec3(6.));
+              weight/=max(.001,weight.x+weight.y+weight.z);
+              vec3 uv=localPos*vec3(5.,7.,5.);
+              vec2 yz=(texture2D(bellowsRelief,uv.yz).rg-.502)*weight.x;
+              vec2 xz=(texture2D(bellowsRelief,uv.xz).rg-.502)*weight.y;
+              vec2 xy=(texture2D(bellowsRelief,uv.xy).rg-.502)*weight.z;
+              vec3 relief=vec3(xz.x+xy.x,yz.x+xy.y,yz.y+xz.y);
+              normal=normalize(normal+normalMatrix*relief*(finishInfo.w< -6.5?.72:.42));
+              roughnessFactor=clamp(roughnessFactor+(length(relief)-.03)*.52,.19,.94);
+            }
+          `)
+        }
         if(coverUV){
           shader.uniforms.coverMap={value:coverMap}
           shader.vertexShader='varying vec2 ventUV;\n'+shader.vertexShader.replace('panelNormal=normal;','panelNormal=normal;ventUV=uv;')
@@ -318,6 +344,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
         `)
       }
     }
+    if(hoverPaint!==null)mesh.material.customProgramCacheKey=()=>'bellows-relief'
     if(treadRadius)mesh.material.customProgramCacheKey=()=>'sculpted-tire-blur'
     mesh.position.set(x,y,z);
     mesh.castShadow=!unlit;
@@ -330,11 +357,20 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
     return mesh;
   }
   function sculpt(name,tint,x=0,y=0,z=0,rotation=null,scale=null){
-    const [positions,normals,faces]=miataKit[name]??spindleKit[name]
+    const [positions,normals,faces]=bellowsKit[name]??miataKit[name]??spindleKit[name]
     const geometry=new THREE.BufferGeometry()
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3))
     geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3))
     geometry.setIndex(faces)
+    if(name.startsWith('skirt')){
+      const n=geometry.attributes.normal
+      for(let i=0;i<n.count;i++){
+        // Smooth across the two removable halves while they are attached.
+        if(Math.abs(positions[i*3])>.0001||Math.abs(n.getX(i))>.9)continue
+        const length=Math.hypot(n.getY(i),n.getZ(i))
+        if(length>.001)n.setXYZ(i,0,n.getY(i)/length,n.getZ(i)/length)
+      }
+    }
     if(name==='cover'){
       coverUV=Array(p.length/3*2).fill(0)
       for(let i=0;i<positions.length;i+=3)coverUV.push(positions[i]/.74+.5,positions[i+2]/1.4)
@@ -346,7 +382,16 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
     const geometry=new THREE.CylinderGeometry(radius,radius,width,64)
     add(geometry,rubber,0,0,0,[0,0,Math.PI/2],null,false,3)
   }
-  return {box,ball,strut,ring,hull,finish,sculpt,tireCarcass};
+  function marking(color,corners){
+    const geometry=new THREE.BufferGeometry()
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(corners.flat(),3))
+    geometry.setIndex([0,1,2,0,2,3,2,1,0,3,2,0])
+    const flat=geometry.toNonIndexed()
+    geometry.dispose()
+    flat.computeVertexNormals()
+    add(flat,color,0,0,0)
+  }
+  return {box,ball,strut,ring,hull,finish,sculpt,tireCarcass,marking};
 }
 
 function wheel(parent,x,y,z,r,w,color,sculpted=false) {
@@ -510,33 +555,37 @@ function spindle(root,body,lights,paint,spin) {
   };
 }
 
+const bellowsFan={x:.485,y:1.14,z:1.158,scale:.82,depth:.89}
 function bellows(root,body,lights,paint,spin) {
-  const {box,strut,ring,hull,ball}=body;
+  const {box,strut,ring,hull,ball,sculpt,marking}=body;
   // Inflatable skirt with individual seams and a wraparound bumper.
   const deck=[[-1.77,.28,.54,.52],[-1.37,.27,.64,.99],[-.55,.26,.72,1.07],
               [1.18,.26,.69,1.03],[1.66,.29,.62,.79]];
-  hull(ink,deck.map(([z,a,b,w])=>[z,a-.23,b-.29,w]));
-  body.section(5);hull(paint,deck);
+  // The inner tub must clear the underside of the inflated skirt.
+  hull(podBand,deck.map(([z,a,b,w])=>[z*.89,a-.12,b-.28,w*.82]));
+  // A recessed crash bar stays with the chassis after the painted deck falls off.
+  sculpt('rearValance',podBand,0,.073,.06,null,[.94,.83,.94])
+  body.section(5);sculpt('rescueDeck',paint);
   for(const s of sides) {
     body.section(s<0?0:1)
-    const path=[[0,.25,-1.72],[s*.53,.25,-1.72],[s*.94,.25,-1.31],[s*1.02,.25,-.56],
-      [s*1,.25,1.15],[s*.78,.25,1.56],[s*.57,.25,1.69],[0,.25,1.69]];
-    for(let j=1;j<path.length;j++){
-      const a=V(...path[j-1]),b=V(...path[j]);
-      strut(rubber,path[j-1],path[j],.239,.239,16);
-      ball(rubber,...path[j],.237,.237,.237);
-      const count=Math.ceil(a.distanceTo(b)/.35);
-      for(let i=0;i<count;i++){
-        const start=a.clone().lerp(b,i/count);
-        strut(ink,start.toArray(),start.clone().lerp(b,.075/(count-i)).toArray(),.246,.246,16);
-      }
-    }
-    strut(red,[s*.94,.59,-1.1],[s*.94,.59,.91],.028);
-    for(let j=0;j<4;j++)
-      box(ink,s*.93,.59,j*.26-.9,.21,.045,.124,[0,s*.36,-s*.65]);
-    box(red,s*.822,.577,1.485,.31,.137,.054,[0,.58*s,0]);
-    for(let j=-1;j<=1;j++) box(ink,s*(.826+j*.082),.577,1.513-j*.054,.042,.138,.029,[0,.58*s,-s*.3]);
-    ring(red,s*.46,.433,1.828,.057,.012);
+    sculpt('skirt'+s,rubber)
+  }
+  body.section(5)
+  for(const s of sides){
+    strut(red,[s*.96,.692,-.84],[s*.96,.685,.85],.024);
+    box(ink,s*.861,.674,.994,.163,.021,.24,[.11,0,-s*.29],true)
+    for(let j=0;j<3;j++)box(steel,s*.861,.688,.922+j*.069,.097,.012,.013,[0,0,-s*.23])
+    // Flush reflective tape, parallel to the wraparound rear corner.
+    bellowsKit['hazard'+s].forEach((tiles,i)=>{
+      for(const corners of tiles)marking(i?0xffa127:ink,corners)
+    })
+    const panelPaint=new THREE.Color(paint).multiplyScalar(.57).getHex()
+    const hatchColors=[ink,panelPaint,podBand]
+    bellowsKit['hatch'+s].forEach((tiles,i)=>{
+      for(const corners of tiles)marking(hatchColors[i]??carbon,corners)
+    })
+    for(const z of [.81,1.32])ball(steel,s*.747,.692,z,.018,.009,.018)
+
   }
   body.section(-1)
   hull(ink,[[-1.42,.54,.72,.47],[-.47,.55,1.04,.69],[.34,.55,1.04,.66],[.72,.58,.89,.49]]);
@@ -547,37 +596,91 @@ function bellows(root,body,lights,paint,spin) {
   strut(ink,[0,1.06,.31],[0,1.11,.31],.098);
   lights.ball(red,0,1.109,.31,.075,.072,.075);
   for(let j=0;j<6;j++)box(ink,0,1.035-j*.031,1.046+j*.065,.174,.028,.043,[.43,0,0]);
-  box(ink,0,.554,1.674,1.22,.169,.086);
+  body.section(5)
+  sculpt('rearValance',carbon)
+  box(ink,0,.512,1.789,1.032,.098,.018)
+  box(red,0,.512,1.799,.974,.067,.009)
+  for(let j=0;j<21;j++)box(0xff9f53,(j-10)*.043,.512,1.806,.011,.039,.005)
   for(const s of sides){
-    body.section(-1)
-    strut(carbon,[s*.53,.34,.86],[s*.53,1.04,1.15],.089)
-    strut(steel,[s*.53,1.04,.86],[s*.53,1.04,1.24],.1)
-    body.section(s<0?2:3)
-    const x=s*.527,y=1.042;
-    strut(ink,[x,y,.686],[x,y,1.164],.398,.399,32);
-    strut(red,[x,y,.7],[x,y,1.126],.414,.414,32);
-    ring(ink,x,y,1.12,.393,.031);
-    ring(red,x,y,1.155,.392,.023);
-    ring(steel,x,y,1.172,.361,.008);
-    const blade=parts();
-    angles(7,t=>{
-      blade.box(steel,.211*Math.cos(t),.211*Math.sin(t),0,.283,.09,.018,[0,0,t+.17]);
-      blade.box(paint,.313*Math.cos(t),.313*Math.sin(t),.014,.028,.086,.019,[0,0,t+.17]);
-    });
-    spin.push([blade.finish(root,x,y,1.18),s]);
-    for(const r of [.174,.27,.349]) ring(ink,x,y,1.213,r,.006);
-    angles(10,(t,i)=>{
-      strut(ink,[x,y,1.25],[x+.375*Math.cos(t),y+.375*Math.sin(t),1.204],i%2?.006:.012);
-      ball(steel,x+.394*Math.cos(t),y+.394*Math.sin(t),1.181,.011,.011,.011);
-    });
-    strut(red,[x,y,1.254],[x+s*.074,.641,1.49],.038,.06);
-    strut(ink,[x,y,1.212],[x,y,1.283],.114);
-    strut(steel,[x,y,1.28],[x,y,1.294],.083,.083,10);
-    strut(ink,[x,y,1.29],[x,y,1.303],.036,.036,6);
-    ring(red,x*.57,.701,1.51,.054,.012);
-    strut(carbon,[s*.171,.729,1.42],[s*.47,.731,1.425],.037);
+    const x=s*.49
+    box(ink,x,.448,1.79,.19,.093,.035)
   }
-  return ()=>{};
+  const towHooks=root.parent.userData.towHooks=sides.map(s=>{
+    const hook=parts(false,0,0,false,paint)
+    const profile=[[-.071,.076,-.019],[-.071,-.032,.014],[-.047,-.072,.021],
+      [.047,-.072,.021],[.071,-.032,.014],[.071,.076,-.019]]
+    for(let i=1;i<profile.length;i++){
+      hook.strut(red,profile[i-1],profile[i],.024,.024,10)
+      hook.ball(red,...profile[i],.024,.024,.024)
+    }
+    const mesh=hook.finish(root,s*.49,.395,1.837)
+    mesh.geometry.computeBoundingBox()
+    return mesh
+  })
+  const {x:fanX,y,z,scale,depth}=bellowsFan
+  const fanScale=[scale,scale,depth]
+  const aft=offset=>z+offset*depth
+  const braces=root.parent.userData.fanBraces=[]
+  for(const s of sides){
+    const x=s*fanX
+    body.section(-1)
+    strut(carbon,[x,.70,.88],[x,y,1.05],.055)
+    strut(carbon,[x,y,.87],[x,y,1.22],.055)
+    body.section(s<0?2:3)
+    sculpt('fanDuct',red,x,y,z,null,fanScale)
+    sculpt('fanLip',podBand,x,y,z,null,fanScale)
+    strut(ink,[x,y,aft(-.429)],[x,y,aft(-.401)],.349*scale,.349*scale,36)
+    const blade=parts();
+    angles(8,t=>{
+      blade.sculpt('fanBlade',carbon,0,0,0,[0,0,t],fanScale);
+      blade.sculpt('fanEdge',0x454d63,0,0,0,[0,0,t],fanScale);
+    });
+    spin.push([blade.finish(root,x,y,aft(-.028)),s]);
+    ring(ink,x,y,aft(.048),.349*scale,.008);
+    angles(5,t=>strut(ink,[x,y,aft(.092)],[x+.369*scale*Math.cos(t),y+.369*scale*Math.sin(t),aft(.046)],.006));
+    const footX=x+s*.093
+    const brace=parts(false,0,0,false,paint)
+    const foot=V(footX,.684,1.58)
+    brace.strut(red,[x-foot.x,y-foot.y,aft(.096)-foot.z],[0,0,0],.027,.043)
+    const braceMesh=brace.finish(root,...foot.toArray())
+    braceMesh.geometry.computeBoundingBox()
+    const center=braceMesh.geometry.boundingBox.getCenter(V())
+    braceMesh.geometry.translate(-center.x,-center.y,-center.z)
+    braceMesh.position.add(center)
+    braceMesh.userData.hinge={pivot:center.negate(),axis:V(1,0,0),limit:.16}
+    braces.push(braceMesh)
+    body.section(-1)
+    box(ink,footX,.664,1.58,.12,.04,.116,[.08,s*.16,0],true)
+    body.section(s<0?2:3)
+    strut(ink,[x,y,aft(.054)],[x,y,aft(.125)],.114*scale);
+    strut(podBand,[x,y,aft(.122)],[x,y,aft(.136)],.083*scale,.083*scale,10);
+    strut(ink,[x,y,aft(.132)],[x,y,aft(.145)],.036*scale,.036*scale,6);
+  }
+  const hookPivot=V(0,.076,-.019),pivotOffset=V()
+  const hookPositions=towHooks.map(hook=>hook.position.clone())
+  const swings=towHooks.map(()=>({angle:0,velocity:0}))
+  let previousSpeed,previousAir=0
+  return (dt,speed,steer,travel,frontAngle,lean,air)=>{
+    if(dt<=0)return
+    const acceleration=THREE.MathUtils.clamp((speed-(previousSpeed??speed))/dt,-27,27)
+    const touchdown=previousAir>.075&&air<=.075
+    previousSpeed=speed;previousAir=air
+    for(const [i,hook] of towHooks.entries()){
+      const swing=swings[i],side=sides[i]
+      const rearTravel=(travel[0]+travel[1])*.5
+      const target=THREE.MathUtils.clamp(-acceleration*.024+root.parent.rotation.x*.9+rearTravel*1.2
+        +side*steer*.15+THREE.MathUtils.smoothstep(air,0,.9)*.31,-.25,.63)
+      if(touchdown)swing.velocity+=side*.75+5.2
+      for(let remaining=dt;remaining>0;remaining-=1/120){
+        const step=Math.min(remaining,1/120)
+        swing.velocity+=((target-swing.angle)*115-9*swing.velocity)*step
+        swing.angle=THREE.MathUtils.clamp(swing.angle+step*swing.velocity,-.36,.85)
+      }
+      hook.rotation.x=swing.angle
+      pivotOffset.copy(hookPivot).applyQuaternion(hook.quaternion)
+      hook.position.copy(hookPositions[i]).add(hookPivot).sub(pivotOffset)
+    }
+  };
 }
 
 
@@ -1048,13 +1151,20 @@ function vehicleLights(chassis,type){
   for(const sign of sides)brake(sign*.624,.566,2.008,.094,.094,true)
  }else if(type==='bike')brake(0,1.16,1.73,.38,.085)
  else if(type==='bellows'){
-  for(const sign of sides)brake(sign*.235,.562,1.73,.47,.09)
+  brake(0,.512,1.813,.94,.049)
  }else{
   brake(0,.167,1.46,.26,.055)
  }
  if(type!=='miata')trim.finish(chassis)
  const lenses=front.finish(chassis,0,0,0,true)
  const tails=rear.finish(chassis,0,0,0,true)
+ if(type==='bellows'){
+  const panel=chassis.parent.userData.panels[5]
+  for(const item of [tails,...brakes]){
+   item.position.sub(panel.position)
+   panel.add(item)
+  }
+ }
  if(type==='miata'){
   // Keep the lamp assemblies attached as the front and rear panels break away.
   const panels=chassis.parent.userData.panels
@@ -1179,7 +1289,7 @@ export function makeVehicle(type,color) {
   root.userData.setLights=vehicleLights(chassis,type)
   const thrust=parts();
   for(const s of hover?sides:[0]){
-    const x=type==='miata'?.53:s*.527,y=type==='miata'?.205:hover?1.042:.57,z=type==='miata'?2.08:hover?1.31:1.65;
+    const x=type==='miata'?.53:s*bellowsFan.x,y=type==='miata'?.205:hover?bellowsFan.y:.57,z=type==='miata'?2.08:hover?1.31:1.65;
     thrust.strut(cyan,[x,y,z],[x,y,z+.78],.177,.015);
     thrust.strut(0xf5ffff,[x,y,z+.12],[x,y,z+1.05],.114,.001);
     thrust.ring(0xf5ffff,x,y,z+.045,.206,.023);
@@ -1208,5 +1318,23 @@ export function makeVehicle(type,color) {
     }
   };
   setupVehicleDetail(root)
+  const cameraMaterials=new Map()
+  root.traverse(object=>{
+   const material=object.material
+   if(!material||!material.colorWrite||cameraMaterials.has(material))return
+   // Dither opaque parts so their surviving pixels still write depth.
+   // This avoids sorting the wheels, chassis and driver as glass.
+   if(!material.transparent)material.alphaHash=true
+   cameraMaterials.set(material,material.opacity)
+  })
+  let cameraOpacity=1
+  root.userData.setCameraOpacity=opacity=>{
+   if(opacity===cameraOpacity)return
+   cameraOpacity=opacity
+   for(const [material,original] of cameraMaterials){
+    if(material.isSpriteMaterial)continue
+    material.opacity=original*opacity
+   }
+  }
   return root;
 }
