@@ -1,14 +1,12 @@
-import {raceCourse,create,tick,step,hazards,skeletons,compareResults,raceScore} from './sim.js'
+import {raceCourse,create,shuffledStartGrid,tick,step,hazards,skeletons,compareResults,raceScore} from './sim.js'
 
-export function runRace({roster,forest},post,fail=e=>{throw e}){
+export function runRace({roster,forest,startGrid=shuffledStartGrid(roster.length)},post,fail=e=>{throw e}){
 const activate=raceCourse(forest)
 const cars=create(roster.map(p=>p.type)).slice(0,roster.length)
 const inputs=cars.map(()=>({})),last=cars.map(()=>0)
 cars.forEach((c,i)=>{
  c.sensitivity=roster[i].sensitivity
- c.distance=-5
- c.d=(i-(cars.length-1)/2)*3.3
- c.place=i+1
+ Object.assign(c,startGrid[i])
 })
 let frame=-180,deadline=360,ended=false
 const events=[]

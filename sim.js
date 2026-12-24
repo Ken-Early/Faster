@@ -208,6 +208,11 @@ export function manualMove(s,x,heading,distance){
  }
  return {ds,x}
 }
+function applyDamage(c,amount){
+ const damage=Math.min(maxVehicleDamage,c.damage+amount)
+ if(c.damage<maxVehicleDamage&&damage===maxVehicleDamage)c.gripLossTicks=3/step
+ c.damage=damage
+}
 function forestContact(c,assisted,emit){
  const p=pose(c.distance,c.d),angle=p.a+c.yaw
  const travel=assisted?angle:c.travelHeading
@@ -254,7 +259,8 @@ function forestContact(c,assisted,emit){
    c.obstacleSlide=.52
   }
   if(!c.hit&&(!h.rock||speed>1)){
-   c.hit=.42;c.skid=h.rock?.16:.26;c.damage=Math.min(maxVehicleDamage,c.damage+(speed>17?2:1))
+   c.hit=.42;c.skid=h.rock?.16:.26
+   applyDamage(c,speed>17?2:1)
    emit(c,'hit')
   }
   return
@@ -269,6 +275,20 @@ export function raceCourse(enabled){
  selectForest(enabled)
  return activate
 }
+export function shuffledStartGrid(count,staggered=false){
+ const slots=Array.from({length:count},(_,i)=>({
+  distance:staggered?(i<2?-1:-7):-5,
+  d:staggered?(i%2?3.3:-3.3):(i-(count-1)/2)*3.3,
+  place:i+1
+ }))
+ for(let i=slots.length-1;i>0;i--){
+  const j=Math.floor(Math.random()*(i+1))
+  const slot=slots[i]
+  slots[i]=slots[j]
+  slots[j]=slot
+ }
+ return slots
+}
 export function create(types){
  for(const bones of skeletons)bones.cooldown=0
  for(const h of hazards)h.fall=0
@@ -280,7 +300,7 @@ export function create(types){
  driftCharge:0,airTurn:0,jumpMeters:0,jumpLabel:0,
  driftHeld:false,jumpBuffer:0,takeoffWindow:0,
  branch:'main',wet:false,flow:1,pulse:0,pressed:false,hit:0,clean:true,
- damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,offRoadTicks:0,collected:new Set(),lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
+ damage:0,gripLossTicks:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,offRoadTicks:0,collected:new Set(),lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
  }))
 }
 export function ai(c){
@@ -289,6 +309,7 @@ export function ai(c){
  const curve=delta(bearing(s+14,c.branch),bearing(s,c.branch))/14
  const speed=(26+c.id*1.2)*tune.base/115-Math.min(6,Math.abs(curve)*95)+(c.wet&&c.flow>0?10:0)
  return {turn:clamp((target-c.d)*.115-c.yaw*1.8+curve*10,-1,1),gas:c.v<speed?1:0,brake:0,
+  drift:!c.finish&&!c.ready&&!c.ghost&&!c.driftHeld&&c.takeoffWindow>0&&c.air>.08,
   slowingForTurn:Math.abs(curve)>.01&&c.v>speed+.2,boost:(s>145&&s<155)||(s>790&&s<800)}
 }
 function chargeTurbo(c,amount,emit){
@@ -303,6 +324,8 @@ export function tick(cars,inputs,time,emit=()=>{}){
  if(forest)for(const h of hazards)if(h.fall&&h.fall<3)h.fall+=dt
  if(forest)for(const bones of skeletons)bones.cooldown=Math.max(0,bones.cooldown-dt)
  for(const c of cars){
+ const damageGrip=c.gripLossTicks>0?.45:1
+ c.gripLossTicks=Math.max(0,c.gripLossTicks-1)
  const s=wrap(c.distance), lap=c.lap, i=c.human&&!c.finish?inputs[c.id]:ai(c)
  const oldX=lane(s,c.branch)+c.d
  const terrain=ground(s,oldX)
@@ -444,12 +467,12 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const wheelTurn=sled?fanTurn:c.v*Math.tan(c.frontAngle)/wheelbase
  // Rotate the tail on entry, then ease steering as slip builds to avoid a spin.
  const catchSlide=sliding?clamp((Math.abs(signedSlip)-.36)/.29,0,1):0
- const steering=c.air?airInput:dt*(wheelTurn*(1-.65*catchSlide)+entry*turn*.64*sensitivity)*frontGrip
+ const steering=c.air?airInput:dt*(wheelTurn*(1-.65*catchSlide)+entry*turn*.64*sensitivity)*frontGrip*damageGrip
  c.yaw=assisted?clamp(c.yaw+steering-dt*(c.yaw*2.9+k*c.v*.62),-1.45,1.45):delta(c.yaw+steering,0)
  const grit=tune.grip*(c.trailPower?1:c.dirt?(sled?.82:.55):1)
  const rearLoad=!sled&&c.v>tune.speed&&!counter?Math.max(0,c.power)**2*Math.abs(lock):0
  const surfaceGrip=wet?(bike?.55:.7):sled?.85:1
- const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*surfaceGrip*(1-.26*rearLoad)*(.35+.65*frontGrip)
+ const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*surfaceGrip*(1-.26*rearLoad)*(.35+.65*frontGrip)*damageGrip
  if(assisted){
   c.travelHeading=undefined
   if(c.air)c.slide+=airInput*.45*c.v
@@ -486,7 +509,9 @@ export function tick(cars,inputs,time,emit=()=>{}){
    if(prev<line&&c.distance>=line&&!c.collected.has(id)&&Math.abs(c.d-offset)<1.85){
     c.collected.add(id)
     c.points+=badgePoints
-    emit(c,'badge')
+    const repaired=Math.min(c.damage,2)
+    c.damage-=repaired
+    emit(c,'badge',undefined,repaired)
    }
   })
  }
@@ -581,7 +606,10 @@ export function tick(cars,inputs,time,emit=()=>{}){
   // Ignore tiny contact gaps. Consume the window even if the bar is full.
   if(c.takeoffWindow>0&&c.jumpBuffer>0&&c.air>.08&&!c.ghost&&!c.finish){
    c.takeoffWindow=c.jumpBuffer=0
-   if(chargeTurbo(c,25,emit)>0)emit(c,'jump-turbo')
+   if(chargeTurbo(c,25,emit)>0){
+    c.vy+=4
+    emit(c,'jump-turbo')
+   }
   }
   c.takeoffWindow=Math.max(0,c.takeoffWindow-dt)
   c.drift=0;c.drifting=false
@@ -634,7 +662,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
   for(const [r,weight,dir] of [[c,a,sign],[o,b,-sign]]){
    if(r.hit)continue
    r.hit=.44;r.skid=.36;r.yaw+=dir*weight*Math.min(.52,closing*.043)
-   r.damage=Math.min(maxVehicleDamage,r.damage+(closing>10?3:closing>5?2:1))
+   applyDamage(r,closing>10?3:closing>5?2:1)
    emit(r,'hit')
   }
  }

@@ -36,10 +36,20 @@ export function buildTrack(scene,badgesOnly=false){
   ctx.fillRect(-152,-114,34,9);ctx.fillRect(119,103,39,9)
  })
  const token=new T.SpriteMaterial({map:badgeArt.map,fog:false,alphaTest:.1})
+ const badgeSize=3.35,badgeRadius=badgeSize*239/512
  const pickups=badges.map(([s,x])=>{
   const p=pose(s,x),sprite=new T.Sprite(token)
-  sprite.position.set(p.x,p.y+1.35,p.z);sprite.scale.setScalar(3.35)
-  scene.add(sprite);return {sprite,y:p.y+1.35}
+  // The badge faces the camera, so allow for uphill ground anywhere under its silhouette.
+  let floor=p.y
+  for(const radius of [badgeRadius*.5,badgeRadius]){
+   for(let i=0;i<16;i++){
+    const sample=manualMove(s,x,i*Math.PI/8,radius)
+    floor=Math.max(floor,ground(s+sample.ds,sample.x).height)
+   }
+  }
+  const y=floor+badgeRadius+.15
+  sprite.position.set(p.x,y,p.z);sprite.scale.setScalar(badgeSize)
+  scene.add(sprite);return {sprite,y}
  })
  document.documentElement.style.setProperty('--badge','url('+badgeArt.map.image.toDataURL()+')')
  const showBadges=(t,c)=>{
@@ -47,7 +57,7 @@ export function buildTrack(scene,badgesOnly=false){
   token.rotation=.1*Math.sin(t*3)
   pickups.forEach(({sprite,y},i)=>{
    sprite.visible=!c.finish&&!c.collected.has(i)
-   sprite.position.y=y+.16*Math.sin(t*4+i)
+   sprite.position.y=y+.16*(1+Math.sin(t*4+i))
   })
  }
  if(badgesOnly)return showBadges

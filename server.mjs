@@ -6,6 +6,7 @@ import {mkdirSync,readFileSync} from 'node:fs'
 import {networkInterfaces} from 'node:os'
 import {WebSocketServer} from 'ws'
 import {match,standings} from './ranked.mjs'
+import {shuffledStartGrid} from './sim.js'
 import {rating} from 'openskill'
 
 const port=Number(process.env.PORT||8787),lan=process.argv.includes('--lan')
@@ -59,10 +60,11 @@ function finish(players,order){
 }
 function start(players){
  const roster=players.map(p=>({name:p.profile.name,type:p.type,elo:p.profile.elo,sensitivity:p.sensitivity}))
- const worker=new Worker(new URL('./race.mjs',import.meta.url),{workerData:{roster,forest:players[0].forest}})
+ const startGrid=shuffledStartGrid(roster.length)
+ const worker=new Worker(new URL('./race.mjs',import.meta.url),{workerData:{roster,forest:players[0].forest,startGrid}})
  players.forEach((p,id)=>{
   queue.delete(p);p.room=worker;p.seat=id
-  send(p,{kind:'start',id,roster})
+  send(p,{kind:'start',id,roster,startGrid})
  })
  function release(){
   for(const p of players){

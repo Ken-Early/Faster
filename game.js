@@ -6,7 +6,7 @@ import * as T from 'three'
 import {makeVehicle} from './vehicles.js'
 import {scenery} from './scenery.js'
 import {buildTrack} from './track.js'
-import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L,maxVehicleDamage,damageSpeedPenalty} from './sim.js'
+import {create,shuffledStartGrid,tick,step,wrap,pose,lane,bearing,delta,clamp,L,maxVehicleDamage,damageSpeedPenalty} from './sim.js'
 import {Sound} from './audio.js'
 import {makeSuspension} from './suspension.js'
 
@@ -98,9 +98,11 @@ function begin(){
  if(ranked){if(mode==='results')dock();join();return}
  launch(types)
 }
-function launch(grid){
+function launch(grid,startGrid){
  clearPad()
  sound.unlock();setup(grid);mode='grid';time=-3;previousCount=0;acc=0
+ if(!racing)startGrid=shuffledStartGrid(cars.length,true)
+ if(startGrid)cars.forEach((c,i)=>Object.assign(c,startGrid[i]))
  $('menu').hidden=$('panel').hidden=true;$('hud').hidden=false;document.body.className='playing'
  captureOnDrive=true
  captureMouse()
@@ -117,7 +119,7 @@ function pause(){
  if(mode==='paused'){mode=time<0?'grid':'race';$('panel').hidden=true;document.body.className='playing';return}
  if(mode!=='race'&&mode!=='grid')return
  mode='paused';keys.clear();document.body.className='';$('count').textContent=''
- $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.<br>':'Following tide on laps 1 and 3. Opposing current on lap 2.<br>')+'Tap Space (drift) at takeoff for +25% turbo.<br>Gold stars · +150 points. Missed checkpoints · −100 points.</div>'
+ $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.<br>':'Following tide on laps 1 and 3. Opposing current on lap 2.<br>')+'Tap Space (drift) at takeoff for +25% turbo.<br>Gold stars · +150 points and one repair. Missed checkpoints · −100 points.</div>'
  $('again').textContent='Resume';$('panel').hidden=false
 }
 function results(){
@@ -200,6 +202,7 @@ function input(pad){
  gas:held('KeyW','ArrowUp')?1:btn(7),brake:held('KeyS','ArrowDown')?1:btn(6),drift:held('Space','Numpad0')||!!btn(2),boost:held('ShiftLeft','ShiftRight')||(!blockBoost&&btn(0)),reset:held('KeyR','Slash')||btn(3)}
 }
 function event(c,name,other,closing){
+ if(name==='jump-turbo')c.jumpGlowUntil=clock+.7
  if(c.id===seat&&name==='drift-turbo'){
   const meter=$('hud').querySelector('.meter')
   if(meter){
@@ -268,7 +271,22 @@ function event(c,name,other,closing){
  const text={ready:'TURBO READY!',hit:'IMPACT',lap:'LAP '+c.lap,fork:c.branch==='road'?'SEAWALL':c.flow>0?'CHANNEL  + FLOW':'CHANNEL  − FLOW'}[name]
  if(name==='badge'){
   c.badgeAt=time
+  c.badgeRepaired=closing>0
   sound.cue('badge')
+  const sparkle=document.createElement('div')
+  sparkle.className='badge-sparkle'
+  sparkle.setAttribute('aria-hidden','true')
+  for(let j=0;j<10;j++){
+   const star=document.createElement('b')
+   const angle=(j+.35)*Math.PI/5
+   const radius=j%2?1.1:1.7
+   star.style.setProperty('--dx',Math.cos(angle)*radius+'em')
+   star.style.setProperty('--dy',Math.sin(angle)*radius+'em')
+   star.style.setProperty('--delay',(j%3)*35+'ms')
+   sparkle.append(star)
+  }
+  sparkle.addEventListener('animationend',()=>sparkle.remove(),{once:true})
+  $('hud').querySelector('.view').append(sparkle)
  }else if(name==='penalty'){
   c.checkpointAlertUntil=clock+2.4
   sound.cue('penalty')
@@ -291,17 +309,20 @@ function hud(c){
  v[12].hidden=!slipstream
  v[12].style.opacity=c.draftFade
  const damageAlert=v[13]
+ const gripLost=c.gripLossTicks>0
  if(c.damage>(damageAlert.previousDamage??0)){
   damageAlert.expires=clock+2.4
-  label(damageAlert.lastElementChild,'−'+(100*damageSpeedPenalty(c.damage)).toFixed(1)+'% top speed')
  }
  damageAlert.previousDamage=c.damage
- damageAlert.hidden=!(clock<damageAlert.expires)||!!c.finish
+ damageAlert.dataset.gripLost=String(gripLost)
+ label(damageAlert.firstElementChild,gripLost?'FULL DAMAGE':'Damage penalty')
+ label(damageAlert.lastElementChild,gripLost?'GRIP SEVERELY REDUCED':'−'+(100*damageSpeedPenalty(c.damage)).toFixed(1)+'% top speed')
+ damageAlert.hidden=!!c.finish||(!gripLost&&!(clock<damageAlert.expires))
  label(v[7],(c.points-c.penalty).toLocaleString()+' PTS')
  const progress=(time-c.badgeAt)/1.2
  v[8].hidden=!(progress>=0&&progress<1)
  if(!v[8].hidden){
-  label(v[8],'+'+badgePoints+' PTS')
+  label(v[8],'+'+badgePoints+' PTS'+(c.badgeRepaired?' · REPAIR':''))
   const fly=clamp((progress-.52)/.48,0,1)**2
   v[8].style.left=(50-42*fly)+'%'
   v[8].style.top=(32-14*fly)+'%'
@@ -329,7 +350,7 @@ function hud(c){
  label(v[5],c.offRoad?terrainLabel:c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
  const returnAlert=v[14]
  label(returnAlert.firstElementChild,usingPad?'Y':'R')
- returnAlert.hidden=!(c.offRoadTicks*step>=1.5)
+ returnAlert.hidden=!(c.offRoadTicks*step>=3)
  if(forest&&c.trail&&!c.finish&&!c.offRoad)v[5].textContent=c.trailPower?'SHORTCUT  //  POWERED':c.ready?'SHORTCUT  //  SHIFT TO BOOST':'DEEP MUD  //  BOOST NEEDED'
 }
 const obj=new T.Object3D()
@@ -394,14 +415,17 @@ function render(c,dt){
  const f=new T.Vector3(Math.cos(angle),0,Math.sin(angle)),r=new T.Vector3(-f.z,0,f.x)
  sound.traffic(cars,models,c.id,f,r,mode==='race')
  const preview=mode==='dock'
- camera.aspect=w/h;camera.fov=preview?43:59+(c.pulse?5:0)
+ const speedRush=clamp((Math.abs(c.v)*3.6-190)/70,0,1)
+ const targetRush=mode==='race'&&!c.finish?clamp(speedRush+(c.pulse>0?.7:0),0,1):0
+ c.cameraRush=(c.cameraRush??0)+(targetRush-(c.cameraRush??0))*(1-Math.exp(-dt*7))
+ camera.aspect=w/h;camera.fov=preview?43:59+10*c.cameraRush
  camera.updateProjectionMatrix()
- camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35+clamp((camera.aspect-1.2)*.85,0,.56))
+ camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35+clamp((camera.aspect-1.2)*.85,0,.56)-.65*c.cameraRush)
  const grade=clamp((pose(c.distance+5,lane(wrap(c.distance+5),c.branch)+c.d).y-pose(c.distance-5,lane(wrap(c.distance-5),c.branch)+c.d).y)/10,-.36,.36)
  if(!preview){
   camera.position.x+=Math.sin(clock*80)*c.hit*.44
  }
- const cameraHeight=preview?2.12:2.28
+ const cameraHeight=preview?2.12:2.28-.14*c.cameraRush
  c.cameraY=c.cameraY===undefined?p.y+cameraHeight:
    c.cameraY+(p.y+cameraHeight-c.cameraY)*(1-Math.exp(-dt*13))
  camera.position.y=preview?c.cameraY:clamp(c.cameraY,p.y+cameraHeight-.35,p.y+cameraHeight+.35)+Math.cos(clock*66)*c.hit*.32
@@ -417,8 +441,17 @@ function render(c,dt){
   camera.position.addScaledVector(r,.075*kick*Math.sin(elapsed*57))
  }
  camera.lookAt(look)
+ const view=$('hud').firstElementChild
+ if(view?.querySelector('.badge-sparkle')){
+  camera.updateMatrixWorld()
+  const anchor=m.position.clone()
+  anchor.y+=.9
+  anchor.project(camera)
+  view.style.setProperty('--badge-x',clamp(50+50*anchor.x,8,92)+'%')
+  view.style.setProperty('--badge-y',clamp(50-50*anchor.y,8,92)+'%')
+ }
  if(forest){night.view(camera,c);forestBadges(clock,c)}else track(clock,c,cars)
- lighting.draw(p,f,racing&&(mode==='grid'||mode==='race')?models:null)
+ lighting.draw(p,f,racing&&(mode==='grid'||mode==='race')?models:null,preview?0:c.cameraRush)
  if(mode==='race'||mode==='grid')hud(c)
 }
 function resize(){renderer.setSize(innerWidth,innerHeight,false)}
@@ -660,9 +693,8 @@ function connect(){
   if(m.kind==='cancelled'){setQueue(false);$('status').textContent='Search cancelled.'}
   if(m.kind==='start'){
    setQueue(false);racing=true;seat=m.id;roster=m.roster;targets=[]
-   lastInput='';lastFrame=performance.now();keys.clear();launch(roster.map(p=>p.type))
+   lastInput='';lastFrame=performance.now();keys.clear();launch(roster.map(p=>p.type),m.startGrid)
    roster.forEach((player,id)=>{if(id!==seat)lighting.addTag(id,player.name,player.type)})
-   cars.forEach((c,i)=>{c.distance=-5;c.d=(i-(cars.length-1)/2)*3.3;c.place=i+1})
    $('exit').textContent='Forfeit race'
   }
   if(m.kind==='state'&&racing)receiveFrame(m)

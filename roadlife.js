@@ -255,7 +255,8 @@ export function makeRoadLife(scene){
    model.traverse(m=>{if(m.userData.chargeInk)data.inkParts.push(m.userData.chargeInk)})
   }
   const pulse=.5+.5*Math.sin(clock*8)
-  for(const ink of data.inkParts)ink.value=fade*(.56+.44*pulse)
+  const jumpGlow=Math.max(0,((c.jumpGlowUntil??0)-clock)/.7)
+  for(const ink of data.inkParts)ink.value=Math.max(jumpGlow,fade*(.56+.44*pulse))
   if(c.id!==viewer)return
   const active=fade>0&&!!models[c.wakeLeader]
   localWake.material.opacity=wakeFade=fade

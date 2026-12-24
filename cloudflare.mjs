@@ -2,6 +2,7 @@ import {DurableObject} from 'cloudflare:workers'
 import {rating} from 'openskill'
 import {match,standings} from './ranked.mjs'
 import {runRace} from './race-loop.mjs'
+import {shuffledStartGrid} from './sim.js'
 
 export default {
  async fetch(req,env){
@@ -135,9 +136,10 @@ export class Lobby extends DurableObject {
     else for(const p of players)send(p,data)
    })
    for(const event of ['close','error'])ws.addEventListener(event,()=>this.finish(room,null))
-   ws.send(JSON.stringify({roster,forest:players[0].forest}))
+   const startGrid=shuffledStartGrid(roster.length)
+   ws.send(JSON.stringify({roster,forest:players[0].forest,startGrid}))
    players.forEach((p,id)=>{
-    send(p,{kind:'start',id,roster})
+    send(p,{kind:'start',id,roster,startGrid})
     if(p.left)this.forward(p,{leave:true})
    })
   }catch(e){console.error(e);this.finish(room,null)}

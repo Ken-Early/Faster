@@ -166,6 +166,23 @@ test('a rear impact damages both and throws the lighter bike harder',()=>{
  assert.ok(pair.every(c=>c.damage>0&&c.skid>0))
  assert.ok(Math.abs(pair[1].slide)>Math.abs(pair[0].slide))
 })
+test('reaching full damage cuts grip for three seconds without retriggering at full damage',()=>{
+ const [c,rival]=create(['spindle','spindle'])
+ const collide=time=>{
+  Object.assign(c,{distance:12,v:28,d:0,yaw:0,slide:0,travelHeading:undefined,hit:0})
+  Object.assign(rival,{distance:15,v:12,d:0,yaw:0,slide:0,travelHeading:undefined,hit:0})
+  tick([c,rival],[{gas:1},{gas:1}],time)
+ }
+ c.damage=maxVehicleDamage-1
+ collide(step)
+ assert.equal(c.damage,maxVehicleDamage)
+ assert.equal(c.gripLossTicks,180)
+ for(let n=1;n<180;n++)tick([c],[{}],(n+1)*step)
+ assert.equal(c.gripLossTicks,1)
+ collide(181*step)
+ assert.equal(c.gripLossTicks,0)
+ assert.ok(c.hit>0)
+})
 test('full damage costs exactly five percent of dry top speed',()=>{
  const speed=damage=>{
   const c=create(['spindle'])[0]
@@ -193,15 +210,18 @@ test('manual steering holds world heading and straight path through a bend',()=>
   }
  }finally{tune.assist=saved}
 })
-test('lightning badges award points without changing turbo',()=>{
+test('gold stars award points and repair one part without changing turbo',()=>{
  const c=create(['spindle'])[0],out=[]
- Object.assign(c,{distance:91.8,d:-5,v:30})
- tick([c],[{gas:1}],step,(_,event)=>out.push(event))
+ Object.assign(c,{distance:91.8,d:-5,v:30,damage:3})
+ const emit=(_,event,other,repaired)=>{if(event==='badge')out.push(repaired)}
+ tick([c],[{gas:1}],step,emit)
  assert.equal(c.points,badgePoints);assert.equal(c.turbo,0)
+ assert.equal(c.damage,1)
  c.distance=175.8;c.d=5
- tick([c],[{gas:1}],2*step,(_,event)=>out.push(event))
+ tick([c],[{gas:1}],2*step,emit)
  assert.equal(c.points,2*badgePoints)
- assert.equal(out.filter(x=>x==='badge').length,2)
+ assert.equal(c.damage,0)
+ assert.deepEqual(out,[2,1])
 })
 test('off-road finish crossing resets onto track before the finish line',()=>{
  const saved=tune.assist;tune.assist=0
@@ -239,4 +259,29 @@ test('takeoff rewards one fresh drift tap, never distance or a held brake',()=>{
  assert.deepEqual(fly(j=>j===7),[25,1])
  assert.deepEqual(fly(j=>j===14),[0,0])
  assert.deepEqual(fly(j=>j===0,90),[100,1])
+})
+
+test('a jump turbo award gives one upward kick',()=>{
+ const [tapped]=create(['spindle']),[control]=create(['spindle'])
+ for(const c of [tapped,control])Object.assign(c,{distance:5,v:38,air:1,vy:4,takeoffWindow:.15})
+ tick([tapped],[{gas:1,drift:true}],step)
+ tick([control],[{gas:1}],step)
+ assert.equal(tapped.turbo,25)
+ assert.ok(Math.abs(tapped.vy-control.vy-4)<1e-9)
+ tick([tapped],[{gas:1}],2*step)
+ tick([control],[{gas:1}],2*step)
+ tick([tapped],[{gas:1,drift:true}],3*step)
+ tick([control],[{gas:1}],3*step)
+ assert.equal(tapped.turbo,25)
+ assert.ok(Math.abs(tapped.vy-control.vy-4)<1e-9)
+})
+
+test('AI uses the takeoff handbrake when it has room for turbo',()=>{
+ const c=create(['spindle'])[1],events=[]
+ Object.assign(c,{distance:5,d:0,v:38,air:1,vy:4,takeoffWindow:.15})
+ tick([c],[],step,(_,name)=>events.push(name))
+ assert.equal(c.turbo,25)
+ assert.ok(c.vy>7.5)
+ assert.equal(c.takeoffWindow,0)
+ assert.deepEqual(events,['jump-turbo'])
 })

@@ -60,7 +60,7 @@ export function graphics(renderer,scene,camera,sun){
  const target=new T.WebGLRenderTarget(1,1,{type:hdr?T.HalfFloatType:T.UnsignedByteType,
   depthTexture:new T.DepthTexture(1,1),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter})
  const uniforms={imageMap:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new T.Vector2()},
-  gradeMap:{value:grades[0]},night:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
+  gradeMap:{value:grades[0]},night:{value:0},focusStrength:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
  const quad=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
   depthTest:false,depthWrite:false,uniforms,
   vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}`,
@@ -68,7 +68,7 @@ export function graphics(renderer,scene,camera,sun){
   uniform sampler2D imageMap,depthMap;
   uniform highp sampler3D gradeMap;
   uniform float kuwahara,inkWeight,lut;
-  uniform float exposure,bloom,occlusion,ink,night,quality;
+  uniform float exposure,bloom,occlusion,ink,night,quality,focusStrength;
   uniform vec2 pixel;
   varying vec2 v;
   float depth(vec2 p){return .12/(1.-.99992*texture2D(depthMap,p).r);}
@@ -154,6 +154,12 @@ export function graphics(renderer,scene,camera,sun){
    }
    float weight=mix(1.-smoothstep(30.,mix(148.,82.,night),z),
                     .91*(1.-smoothstep(130.,570.,z)),distant);
+   // Keep the chase car and driving line in focus while softening very near and distant scenery.
+   float defocus=focusStrength*max(1.-smoothstep(1.4,3.8,z),.65*smoothstep(55.,190.,z));
+   if(defocus>.01){
+    rgb=mix(rgb,textureLod(imageMap,v,2.2*defocus).rgb,.5*defocus);
+    weight*=1.-.25*defocus;
+   }
    rgb=mix(rgb,vec3(.001,.0007,.003),edge*min(ink,1.)*weight);
    rgb=mix(rgb,vec3(.06,1.35,1.9),edge*max(0.,1.-surface.a/.984375));
    if(bloom>0.){
@@ -301,7 +307,7 @@ export function graphics(renderer,scene,camera,sun){
   right.crossVectors(camera.up,key).normalize();up.crossVectors(key,right).normalize()
   scene.environment=skies[+dark]??=environment(renderer,dark)
  }
- function draw(p,f,models){
+ function draw(p,f,models,focusStrength){
   const q=settings.quality
   if(level!==q){
    level=q
@@ -320,6 +326,7 @@ export function graphics(renderer,scene,camera,sun){
   }
   const w=renderer.domElement.width,h=renderer.domElement.height
   target.setSize(w,h);uniforms.pixel.value.set(1/w,1/h)
+  uniforms.focusStrength.value=focusStrength
   for(const name in settings)uniforms[name].value=settings[name]
   finishScale.value=settings.roughness
   sun.shadow.intensity=settings.shadows
