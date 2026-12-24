@@ -272,32 +272,31 @@ export function graphics(renderer,scene,camera,sun){
   }
  }
  let level=0,lastRatio=0
- const warmed=new Set()
- // Submit an actual draw for first-use materials and textures before the race.
- // A tiny scissor avoids shading the full screen or displaying hidden effects.
+ const warmed=new Map()
+ let pending=false
  function prepare(){
-  const key=uniforms.night.value+':'+level+':'+scene.children.filter(m=>m.visible&&m.userData.beam).length
-  if(warmed.has(key))return
-  const restore=[]
-  function visit(o){
-   if(o.isLight||(!o.visible&&o.isGroup&&o.parent===scene))return
-   if(o.isMesh||o.isSprite||o.isLine){
-    restore.push([o,o.visible,o.frustumCulled,o.count])
-    o.visible=true;o.frustumCulled=false
-    if(o.isInstancedMesh&&!o.count)o.count=1
+  const signature=scene.children.filter(m=>m.visible&&m.userData.beam).map(m=>m.id).join(',')
+  const key=uniforms.night.value+':'+level+':'+signature
+  if(!warmed.has(key)){
+   const hidden=[]
+   function visit(o){
+    if(o.isLight||(!o.visible&&o.isGroup&&o.parent===scene))return
+    if(!o.visible){hidden.push(o);o.visible=true}
+    for(const child of o.children)visit(child)
    }
-   for(const child of o.children)visit(child)
-  }
-  visit(scene)
-  renderer.setScissor(0,0,4,4);renderer.setScissorTest(true)
-  try{renderer.render(scene,camera);warmed.add(key)}
-  finally{
-   renderer.setScissorTest(false)
-   for(const [o,visible,culled,count] of restore){
-    o.visible=visible;o.frustumCulled=culled
-    if(o.isInstancedMesh)o.count=count
+   visit(scene)
+   let ready
+   try{
+    ready=Promise.all([renderer.compileAsync(scene,camera),renderer.compileAsync(quad,screen)])
+   }finally{
+    for(const o of hidden)o.visible=false
    }
+   const state={ready:false}
+   warmed.set(key,state)
+   ready.catch(error=>console.warn('Shader preparation failed',error)).finally(()=>{state.ready=true})
   }
+  pending=!warmed.get(key).ready
+  return !pending
  }
  function course(dark){
   uniforms.gradeMap.value=grades[+dark]
@@ -339,9 +338,11 @@ export function graphics(renderer,scene,camera,sun){
   }
   sun.position.copy(sun.target.position).add(key)
   scene.environmentIntensity=settings.reflections*(uniforms.night.value?.42:.31)
-  renderer.setRenderTarget(target);prepare();renderer.render(scene,camera)
+  renderer.setRenderTarget(target)
+  if(!prepare()){renderer.setRenderTarget(null);return}
+  renderer.render(scene,camera)
   updateTags(models)
   renderer.setRenderTarget(null);renderer.render(quad,screen)
  }
- return {settings,course,draw,clearTags,addTag}
+ return {settings,course,draw,clearTags,addTag,get preparing(){return pending}}
 }

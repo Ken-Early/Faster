@@ -102,7 +102,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
         shader.uniforms.crackAmount=crackAmount
         shader.uniforms.chargeInk=chargeInk
         shader.fragmentShader='uniform float chargeInk;\n'+shader.fragmentShader
-        shader.uniforms.treadBlur=treadBlur
+        shader.uniforms.treadBlur=mesh.material.userData.sharedBlur??treadBlur
         shader.uniforms.treadRadius={value:treadRadius}
         shader.uniforms.outerShoulder={value:outerShoulder}
         const panelNormal='varying vec3 panelNormal;\n'
@@ -338,7 +338,6 @@ function wheel(parent,x,y,z,r,w,color,sculpted=false) {
   const h=w*.5;
   if(sculpted){
     tireCarcass(r-.044,w)
-    angles(16,t=>sculpt('tread',carbon,0,0,0,[t,0,0],[w/.41,r/.43,r/.43]))
   }else strut(rubber,[-h,0,0],[h,0,0],r-.028,r-.028,32);
   for(const s of sides){
     ring(rimLip,s*(h-.028),0,0,r-.09,.055,0,pi/2);
@@ -352,7 +351,16 @@ function wheel(parent,x,y,z,r,w,color,sculpted=false) {
       box(carbon,s*w*.245,(r-.027)*Math.cos(t),(r-.027)*Math.sin(t),w*.45,.054,r*.19,[t,s*.34,0]);
     });
   }
-  return finish(parent,x,y,z);
+  const wheel=finish(parent,x,y,z);
+  if(sculpted){
+    const tread=parts(true,r,Math.sign(x)*w*.5)
+    angles(16,t=>tread.sculpt('tread',carbon,0,0,0,[t,0,0],[w/.41,r/.43,r/.43]))
+    const relief=tread.finish(wheel)
+    relief.userData.treadBlur=wheel.userData.treadBlur
+    relief.material.userData.sharedBlur=wheel.userData.treadBlur
+    wheel.userData.relief=relief
+  }
+  return wheel;
 }
 
 function rollTire(wheel,dt,speed,radius){
@@ -364,6 +372,8 @@ function rollTire(wheel,dt,speed,radius){
   const target=THREE.MathUtils.smoothstep(pitches,.20,.50)
   const blur=wheel.userData.treadBlur
   blur.value=THREE.MathUtils.lerp(blur.value,target,1-Math.exp(-dt*(target>blur.value?34:15)))
+  const relief=wheel.userData.relief
+  relief.visible=blur.value<(relief.visible?.995:.965)
 }
 
 function spindle(root,body,lights,paint,spin) {
@@ -559,6 +569,16 @@ function bike(root,body,lights,paint){
  const {box,ball,strut,hull,ring}=body
  const rear=wheel(root,0,.49,1.21,.49,.43,paint)
  const front=wheel(root,0,.46,-1.63,.46,.28,paint)
+ // The swingarm belongs to the running gear, outside the breakaway panels.
+ const pivot=V(0,.65,.26),axle=V()
+ const rearArm=parts()
+ for(const s of sides){
+  rearArm.strut(carbon,[s*.254,0,0],[s*.269,1,0],.076,.059,8)
+  rearArm.strut(steel,[s*.305,.12,.018],[s*.309,.89,.018],.018,.013,6)
+  rearArm.strut(steel,[s*.238,1,0],[s*.328,1,0],.062,.053,12)
+ }
+ rearArm.strut(ink,[-.29,.22,0],[.29,.22,0],.068,.068,10)
+ const swingarm=rearArm.finish(root)
  hull(carbon,[[-1.3,.84,1.25,.16],[-.4,.32,1.12,.35],[.48,.44,1,.27],[1.37,1,1.11,.15]])
  ball(steel,0,.59,-.14,.32,.32,.41)
  box(ink,0,1,.5,.47,.16,.95,[.1,0,0])
@@ -617,6 +637,10 @@ function bike(root,body,lights,paint){
   steeringFork.scale.y=(1.4-.46-travel[2])/(1.4-.46)
   steeringFork.position.y=1.4*(1-steeringFork.scale.y)
   rear.position.y=.49+(travel[0]+travel[1])/2;front.position.y=.46+travel[2]
+  axle.subVectors(rear.position,pivot)
+  swingarm.position.copy(pivot)
+  swingarm.scale.y=axle.length()
+  swingarm.quaternion.setFromUnitVectors(up,axle.normalize())
   const standTarget=THREE.MathUtils.smoothstep(air,.60,1.20)
   standing+=(standTarget-standing)*(1-Math.exp(-dt*(standTarget>standing?10:8)))
   const tuckTarget=Math.max(boost?.85:0,Math.min(1,Math.abs(lean)/.48))
@@ -780,8 +804,16 @@ function miataDriver(root,paint,rose,cream,blush){
    bow.rotation.set(.12+wind+flap*.48,lean*.55,s*clamp(flap,-.62,.62)-lean*.52)
    shoulder.set(s*.173,.316,-.018).applyMatrix4(torso.matrix)
    grip.set(s*.167,0,0).applyMatrix4(steering.matrix)
-   const reach=Math.max(victory,s>0?fist:0)
+   const angry=gesture===-1&&s>0
+   const progress=clamp((until-time)/.77,0,1)
+   const reach=angry?Math.min(1,progress*6,(1-progress)*7):Math.max(victory,s>0?fist:0)
    raised.set(-.41+s*(.328+.055*victory),1.617+.045*Math.sin(time*12+s),.065)
+   if(angry){
+    const swing=Math.sin(time*31)
+    raised.x+=.089*swing
+    raised.y+=.03*Math.cos(time*31)
+    raised.z-=.052*swing
+   }
    hand.position.copy(grip).lerp(raised,reach)
    hand.position.x+=s*.135*Math.sin(pi*reach)
    hand.rotation.z=lerp(steering.rotation.z,-s*.23,reach)
@@ -1049,6 +1081,76 @@ function vehicleLights(chassis,type){
  }
 }
 
+
+// Collapse triangles onto a spatial grid. Material and normal bins preserve
+// hard edges, markings and the finish attributes used by the vehicle shader.
+function vehicleDetail(geometry,cell){
+ const attributes=Object.entries(geometry.attributes)
+ const {position,normal,color,surfaceData}=geometry.attributes
+ const vertices=new Map(), remap=new Int32Array(position.count)
+ const arrays=attributes.map(()=>[])
+ for(let i=0;i<position.count;i++){
+  const key=[Math.round(position.getX(i)/cell),Math.round(position.getY(i)/cell),Math.round(position.getZ(i)/cell),
+   Math.round(normal.getX(i)),Math.round(normal.getY(i)),Math.round(normal.getZ(i)),
+   color.getX(i),color.getY(i),color.getZ(i),surfaceData.getW(i)].join(',')
+  if(!vertices.has(key)){
+   vertices.set(key,vertices.size)
+   attributes.forEach(([,attr],j)=>{
+    for(let k=0;k<attr.itemSize;k++)arrays[j].push(attr.array[i*attr.itemSize+k])
+   })
+  }
+  remap[i]=vertices.get(key)
+ }
+ const indices=[],seen=new Set(),source=geometry.index.array
+ for(let i=0;i<source.length;i+=3){
+  const a=remap[source[i]],b=remap[source[i+1]],c=remap[source[i+2]]
+  if(a===b||b===c||a===c)continue
+  const key=[a,b,c].sort((x,y)=>x-y).join(',')
+  if(seen.has(key))continue
+  seen.add(key);indices.push(a,b,c)
+ }
+ const reduced=new THREE.BufferGeometry()
+ attributes.forEach(([name,attr],j)=>reduced.setAttribute(name,new THREE.Float32BufferAttribute(arrays[j],attr.itemSize)))
+ reduced.setIndex(indices)
+ reduced.boundingBox=geometry.boundingBox?.clone()??null
+ reduced.boundingSphere=geometry.boundingSphere?.clone()??null
+ return reduced
+}
+const shadowOnly=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,transparent:true})
+class VehicleShadow extends THREE.Mesh {
+ onBeforeShadow(){this.geometry.setDrawRange(0,Infinity)}
+ onAfterShadow(){this.geometry.setDrawRange(0,0)}
+}
+function setupVehicleDetail(root){
+ const meshes=[]
+ root.traverse(o=>{
+  if(o.isMesh&&o.geometry.index&&o.geometry.hasAttribute('surfaceData'))meshes.push(o)
+ })
+ const levels=meshes.map(mesh=>{
+  const full=mesh.geometry
+  const geometries=[full,...[.055,.115,.22].map(cell=>vehicleDetail(full,cell))]
+  if(mesh.castShadow){
+   mesh.castShadow=false
+   const reduced=geometries[3]
+   const shadowGeometry=new THREE.BufferGeometry()
+   shadowGeometry.setAttribute('position',reduced.attributes.position)
+   shadowGeometry.setIndex(reduced.index)
+   shadowGeometry.setDrawRange(0,0)
+   const proxy=new VehicleShadow(shadowGeometry,shadowOnly)
+   proxy.castShadow=true
+   mesh.add(proxy)
+  }
+  return {mesh,geometries}
+ })
+ let current=0
+ root.userData.setDetail=distance=>{
+  const next=[Infinity,16,41,81].reduce((tier,threshold,i)=>distance>threshold+(current<i?2:-2)?i:tier,0)
+  if(next===current)return
+  current=next
+  for(const {mesh,geometries} of levels)mesh.geometry=geometries[next]
+ }
+}
+
 export function makeVehicle(type,color) {
   const hover=type==='bellows', root=new THREE.Group(), chassis=new THREE.Group();
   root.add(chassis);
@@ -1089,5 +1191,6 @@ export function makeVehicle(type,color) {
       exhaust.position.z=anchor*(1-exhaust.scale.z);
     }
   };
+  setupVehicleDetail(root)
   return root;
 }

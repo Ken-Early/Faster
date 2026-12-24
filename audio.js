@@ -9,6 +9,8 @@ const clips = {
 };
 export class Sound {
   muted = false;
+  musicOff = false;
+  musicVolume = 1;
   samples = {};
   loops = {};
   tracks = {};
@@ -243,7 +245,7 @@ export class Sound {
     const t=this.ctx.currentTime;
     const active=mode==='race'||mode==='dock'||mode==='results';
     const level=mode==='race'?(boost?.58:.68):.32;
-    const target=active&&!this.musicOff?(t<this.duckUntil?level*.8:level):0;
+    const target=active&&!this.musicOff?(t<this.duckUntil?level*.8:level)*this.musicVolume:0;
     this.score.gain.setTargetAtTime(target,t,target ? .12 : .035);
     const selected=forest?'pines':'port';
     for(const [name,volume] of Object.entries(this.tracks)){

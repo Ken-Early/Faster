@@ -393,6 +393,7 @@ export function buildTrack(scene,badgesOnly=false){
  function panel(p,w,h,mat){
 
  const m=new T.Mesh(new T.PlaneGeometry(w,h),mat);m.rotation.y=-p.a-Math.PI/2;m.position.set(p.x,p.y,p.z);scene.add(m)
+ return m
 
  }
 
@@ -538,6 +539,18 @@ export function buildTrack(scene,badgesOnly=false){
  const endHeight=guardrailHeight(rail,rail.end)
  box({...endPost,y:endPost.y+endHeight*.48},.34,endHeight,.38,0xff6926)
  }
+ let channelSign
+ const channelClear=sign('CHANNEL','#4defea',ink)
+ const channelWarning=paint((x,w,h)=>{
+  x.fillStyle=ink;x.fillRect(0,0,w,h)
+  x.fillStyle=gold;x.fillRect(10,10,w-20,h-20)
+  x.textAlign='center';x.textBaseline='middle'
+  x.fillStyle=ink;x.font='105px Race, sans-serif'
+  x.fillText('CHANNEL',w/2,66,w-70)
+  x.fillRect(20,119,w-40,h-139)
+  x.fillStyle=gold;x.font='92px Race, sans-serif'
+  x.fillText('AGAINST CURRENT',w/2,181,w-100)
+ },1024,256)
  function gantry(s,label,color){
  const w=width(s)
  for(const k of [-1,1]){
@@ -549,7 +562,8 @@ export function buildTrack(scene,badgesOnly=false){
  if(s===334){
  for(const k of [-1,1]){
  const j=pose(s,k*7);j.x-=Math.cos(j.a)*.35;j.z-=Math.sin(j.a)*.35;j.y=p.y
- panel(j,11,2.35,sign(k<0?'SEAWALL':'CHANNEL',k<0?gold:'#4defea',ink))
+ if(k<0)panel(j,11,2.35,sign('SEAWALL',gold,ink))
+ else channelSign=panel(j,11,2.35,channelClear)
  }
  }else panel(p,10,2.35,sign(label,color,ink))
  }
@@ -562,6 +576,7 @@ export function buildTrack(scene,badgesOnly=false){
  const update=(t,c,cars)=>{
 
   surf.map.offset.y=t*.012
+  channelSign.material=c.flow<0?channelWarning:channelClear
   showBadges(t,c)
   updateWakes(t,cars)
   updateArrowPosts(t)

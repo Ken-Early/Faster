@@ -333,9 +333,9 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const edge=terrain.edge>0
  const bike=c.type==='bike',base=tune.base/3.6*(bike?1.04:sled?.94:1)
  c.dirt=!!terrain.dirt
- const surfaceSpeed=edge?(wet?tune.water:.83):wet?(forest?(sled?.96:.74):(sled?.87:.69)):1
- const bellowsSurfaceBonus=sled?(wet?.06:c.dirt&&!edge?.05:0):0
- const current=wet&&!edge&&!forest?(c.flow>0?15:-7):0
+ const surfaceSpeed=wet&&sled?1:edge?(wet?tune.water:.83):wet?(forest?.74:.69):1
+ const bellowsSurfaceBonus=sled&&!wet&&c.dirt&&!edge?.05:0
+ const current=wet&&!edge&&!forest?(c.flow>0?15:sled?0:-7):0
  let max=(base*(surfaceSpeed+bellowsSurfaceBonus)+current)*(1-damageSpeedPenalty(c.damage))
  c.skid=Math.max(0,c.skid-dt)
  c.obstacleSlide=Math.max(0,(c.obstacleSlide||0)-dt)
@@ -354,7 +354,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.drafting=c.draftTarget!==null
  c.hit=Math.max(0,c.hit-dt);c.ghost=Math.max(0,c.ghost-dt)
  c.pulse=Math.max(0,c.pulse-dt)
- if(!c.air&&i.boost&&!c.pressed&&c.ready&&c.v>1&&!c.pulse){
+ if((!c.air||sled)&&i.boost&&!c.pressed&&c.ready&&c.v>1&&!c.pulse){
  c.pulse=.95;c.turbo=0;c.ready=false;c.v+=10;emit(c,'boost')
  }
  c.pressed=i.boost
