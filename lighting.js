@@ -23,8 +23,31 @@ function environment(renderer,night){
  return target.texture
 }
 
+// Store the grade in square-root space for finer shadow steps in the 8-bit cube.
+function printLUT(night){
+ const data=new Uint8Array(32**3*4)
+ let i=0
+ for(let b=0;b<32;b++)for(let g=0;g<32;g++)for(let r=0;r<32;r++){
+  const R=r/31,G=g/31,B=b/31
+  const y=.21*R+.72*G+.07*B
+  const shade=(1-y)**3*T.MathUtils.smoothstep(y,0,.24), light=T.MathUtils.smoothstep(y,.32,.97)
+  const ocean=Math.max(0,Math.min(G,B)-R)
+  const warmth=light*(1-ocean)*(night?.25:1)
+  const grade=night?
+   [R+.025*shade+.06*warmth,G*.99+.015*shade,B+.047*shade+.025*y]:
+   [R+.045*shade+.12*warmth+.055*y,G+.064*shade+.038*warmth+.027*ocean,B+.115*shade-.075*warmth-.045*ocean]
+  for(const x of grade)data[i++]=Math.round(255*T.MathUtils.clamp(x,0,1))
+  data[i++]=255
+ }
+ const tex=new T.Data3DTexture(data,32,32,32)
+ tex.minFilter=tex.magFilter=T.LinearFilter
+ tex.needsUpdate=true
+ return tex
+}
+
 export function graphics(renderer,scene,camera,sun){
- const settings={quality:2,nativeResolution:0,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:1.1,roughness:1}
+ const settings={quality:2,nativeResolution:0,exposure:1,reflections:1,shadows:.85,bloom:.38,occlusion:.6,ink:1.1,roughness:1,kuwahara:.65,inkWeight:.7,lut:.8}
+ const grades=[printLUT(false),printLUT(true)]
  const skies=[],key=new T.Vector3(),right=new T.Vector3(),up=new T.Vector3()
  renderer.shadowMap.enabled=true
  renderer.shadowMap.type=T.PCFSoftShadowMap
@@ -37,26 +60,64 @@ export function graphics(renderer,scene,camera,sun){
  const target=new T.WebGLRenderTarget(1,1,{type:hdr?T.HalfFloatType:T.UnsignedByteType,
   depthTexture:new T.DepthTexture(1,1),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter})
  const uniforms={imageMap:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new T.Vector2()},
-  night:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
+  gradeMap:{value:grades[0]},night:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
  const quad=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
   depthTest:false,depthWrite:false,uniforms,
   vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}`,
   fragmentShader:`
   uniform sampler2D imageMap,depthMap;
+  uniform highp sampler3D gradeMap;
+  uniform float kuwahara,inkWeight,lut;
   uniform float exposure,bloom,occlusion,ink,night,quality;
   uniform vec2 pixel;
   varying vec2 v;
   float depth(vec2 p){return .12/(1.-.99992*texture2D(depthMap,p).r);}
+  // Soft Kuwahara: four overlapping quadrants share their axial samples.
+  // Bias toward low variance without popping between competing regions.
+  vec4 region(vec3 c,vec3 a,vec3 b,vec3 d){
+   vec3 m=(a+b+c+d)*.25;
+   vec3 variance=max((a*a+b*b+c*c+d*d)*.25-m*m,vec3(0.));
+   float k=1.+650.*dot(variance,vec3(.25,.55,.2));
+   return vec4(m,1.)/(k*k);
+  }
+  vec3 paint(vec3 c,vec2 x,vec2 y){
+   vec3 a=textureLod(imageMap,v+x,0.).rgb,b=textureLod(imageMap,v+y,0.).rgb;
+   vec3 d=textureLod(imageMap,v-x,0.).rgb,e=textureLod(imageMap,v-y,0.).rgb;
+   vec4 q=region(c,a,b,textureLod(imageMap,v+x+y,0.).rgb)
+         +region(c,b,d,textureLod(imageMap,v-x+y,0.).rgb)
+         +region(c,d,e,textureLod(imageMap,v-x-y,0.).rgb)
+         +region(c,e,a,textureLod(imageMap,v+x-y,0.).rgb);
+   return q.rgb/max(q.a,1.e-20);
+  }
   void main(){
-   vec3 rgb=texture2D(imageMap,v).rgb;
+   vec4 surface=texture2D(imageMap,v);
+   vec3 rgb=surface.rgb;
    float z=depth(v),edge=0.,ao=0.;
+   float luminance=dot(rgb,vec3(.21,.72,.07));
+   vec2 grad=vec2(dFdx(luminance),dFdy(luminance));
+   // Filter high-contrast mechanical edges along their tangent, leaving
+   // painted faces, distant scenery and the HTML HUD sharp.
+   if(surface.a<.992&&z<15.&&quality>1.&&length(grad)>.045){
+    vec2 along=normalize(vec2(-grad.y,grad.x))*pixel*.82;
+    vec3 aa=textureLod(imageMap,v-along,0.).rgb+textureLod(imageMap,v+along,0.).rgb;
+    rgb=mix(rgb,aa*.5,.42);
+   }
+   float detail=smoothstep(5.,14.,z);
+   if(kuwahara>0.&&z>5.&&z<570.){
+    vec2 normal=length(grad)>.012?normalize(grad):vec2(1.,0.);
+    vec2 radius=pixel*max(1.,1./(pixel.y*1080.));
+    vec3 soft=paint(rgb,normal*radius*1.15,vec2(-normal.y,normal.x)*radius*2.15);
+    float preserve=smoothstep(.035,.18,max(length(grad),length(soft-rgb)));
+    rgb=mix(rgb,soft,kuwahara*detail*(1.-preserve));
+   }
+   float nib=mix(1.,mix(1.52,.77,smoothstep(4.,70.,z)),inkWeight);
    if(z<180.&&(ink>0.||occlusion>0.)){
     for(int i=0;i<8;i++){
      float a=float(i)*.785398;
      vec2 d=vec2(cos(a),sin(a))*pixel;
      if(ink>0.){
-      float gap=depth(v+d*(.75+ink)*max(1.,1./(pixel.y*1350.)))-z;
-      edge=max(edge,smoothstep(.022,.105,gap/z));
+      float gap=depth(v+d*(.75+ink)*nib*max(1.,1./(pixel.y*1350.)))-z;
+      edge=max(edge,smoothstep(.022,.105,gap/z)*mix(1.,.5+.5*smoothstep(.08,.36,gap/z),inkWeight));
      }
      if(quality>1.&&occlusion>0.){
       float diff=z-depth(v+d*clamp(110./z,3.,19.));
@@ -78,9 +139,23 @@ export function graphics(renderer,scene,camera,sun){
     float dots=1.-smoothstep(.11,.32,length(fract(printUV)-.5));
     float shade=smoothstep(.008,.035,l)*(1.-smoothstep(.065,.23,l));
     float hatch=1.-smoothstep(.04,.22,abs(fract(printUV.x-.35*printUV.y)-.5));
-    rgb*=1.-(dots*.31+hatch*.16*(1.-lit))*shade*strength*(1.-smoothstep(20.,64.,z));
-    rgb=mix(rgb,vec3(.001,.0007,.003),edge*min(ink,1.)*(1.-smoothstep(30.,mix(148.,82.,night),z)));
+    float printWeight=surface.a<.992?.36:1.;
+    rgb*=1.-(dots*.31+hatch*.16*(1.-lit))*shade*strength*printWeight*(1.-smoothstep(20.,64.,z));
    }
+   // Keep daylight silhouettes legible beyond the foreground print pass.
+   // Use a narrower four-tap stroke in the distance, without extending AO.
+   float distant=(1.-night)*smoothstep(42.,135.,z);
+   if(distant>0.&&ink>0.&&z<570.){
+    vec2 r=pixel*max(1.,1./(pixel.y*1080.))*(.58+.64*ink);
+    float farZ=max(max(depth(v+vec2(r.x,0.)),depth(v-vec2(r.x,0.))),
+                   max(depth(v+vec2(0.,r.y)),depth(v-vec2(0.,r.y))));
+    float contour=smoothstep(.035,.14,(farZ-z)/z);
+    edge=mix(edge,contour,distant);
+   }
+   float weight=mix(1.-smoothstep(30.,mix(148.,82.,night),z),
+                    .91*(1.-smoothstep(130.,570.,z)),distant);
+   rgb=mix(rgb,vec3(.001,.0007,.003),edge*min(ink,1.)*weight);
+   rgb=mix(rgb,vec3(.06,1.35,1.9),edge*max(0.,1.-surface.a/.984375));
    if(bloom>0.){
     vec3 glow=textureLod(imageMap,v,2.6).rgb*.6+textureLod(imageMap,v,4.3).rgb*.4;
     rgb+=bloom*max(glow-vec3(mix(.85,.25,night)),vec3(0.));
@@ -89,12 +164,107 @@ export function graphics(renderer,scene,camera,sun){
    rgb=rgb*(1.+rgb*.18)/(1.+rgb*.75);
    rgb=mix(vec3(dot(rgb,vec3(.21,.72,.07))),rgb,1.11+.09*min(ink,1.));
    rgb*=1.-.32*dot(v-.5,v-.5);
+   if(lut>0.){
+    vec3 coord=(sqrt(clamp(rgb,0.,1.))*31.+.5)/32.;
+    vec3 graded=texture(gradeMap,coord).rgb;
+    rgb=mix(rgb,graded*graded,lut);
+   }
    gl_FragColor=vec4(max(rgb,vec3(0.)),1.);
    #include <colorspace_fragment>
   }`
  }))
  quad.frustumCulled=false
  const screen=new T.OrthographicCamera(-1,1,1,-1,0,1)
+ // Draw after grading, sampling the same depth buffer as the ink pass. Sample
+ // the car itself so a label can't peek over a hill while its driver is hidden.
+ const tags=[],anchor=new T.Vector3()
+ function clearTags(){
+  for(const {mesh} of tags){
+   quad.remove(mesh)
+   mesh.material.uniforms.badge.value.dispose()
+   mesh.material.dispose()
+  }
+  tags.length=0
+ }
+ function addTag(id,name,type){
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')
+  const font='22px Race, sans-serif'
+  ctx.font=font
+  const width=Math.ceil(Math.min(238,ctx.measureText(name).width))+44
+  canvas.width=width*2;canvas.height=96
+  ctx.scale(2,2)
+  function plate(color,points){
+   ctx.fillStyle=color;ctx.beginPath()
+   for(const [x,y] of points)ctx.lineTo(x,y)
+   ctx.closePath();ctx.fill()
+  }
+  const w=width,m=w/2
+  plate('#070712',[[9,4],[w,0],[w-8,32],[m+9,35],[m,47],[m-8,35],[0,38],[8,31],[2,31]])
+  plate('#fff43b',[[5,34],[w-6,29],[w-9,32],[m+6,34],[m,43],[m-5,34]])
+  plate('#fff43b',[[12,9],[17,9],[10,25],[5,25]])
+  ctx.font=font;ctx.textAlign='center';ctx.textBaseline='middle'
+  ctx.translate(m+2,17);ctx.rotate(-.035);ctx.fillStyle='#fff7de'
+  ctx.fillText(name,0,0,238)
+  const badge=new T.CanvasTexture(canvas)
+  badge.colorSpace=T.SRGBColorSpace
+  const material=new T.ShaderMaterial({
+   transparent:true,depthTest:false,depthWrite:false,
+   uniforms:{badge:{value:badge},depthMap:uniforms.depthMap,anchor:{value:new T.Vector3()},
+    size:{value:new T.Vector2()},lift:{value:0},fade:{value:1}},
+   vertexShader:`
+    uniform sampler2D depthMap;
+    uniform vec3 anchor;
+    uniform vec2 size;
+    uniform float lift,fade;
+    varying vec2 tex;
+    varying float visibility;
+    void main(){
+     tex=uv;
+     vec2 center=anchor.xy*.5+.5;
+     float seen=0.;
+     for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+      vec2 at=center+vec2(float(i)*.32,float(j)*.23)*lift;
+      float z=.12/(1.-.99992*textureLod(depthMap,at,0.).r);
+      seen+=smoothstep(anchor.z-3.,anchor.z-1.75,z);
+     }
+     visibility=fade*smoothstep(.05,.8,seen/9.);
+     gl_Position=vec4(anchor.xy+vec2(0.,lift)+(uv-vec2(.5,0.))*size,0.,1.);
+    }`,
+   fragmentShader:`
+    uniform sampler2D badge;
+    varying vec2 tex;
+    varying float visibility;
+    void main(){
+     gl_FragColor=texture2D(badge,tex);
+     gl_FragColor.a*=visibility;
+     #include <colorspace_fragment>
+    }`
+  })
+  const mesh=new T.Mesh(quad.geometry,material)
+  mesh.frustumCulled=false;mesh.visible=false
+  quad.add(mesh)
+  tags.push({id,mesh,width,height:type==='bike'?2.18:type==='bellows'?2.35:2.05})
+ }
+ function updateTags(models){
+  for(const {id,mesh,width,height} of tags){
+   const model=models?.[id]
+   mesh.visible=false
+   if(!model?.visible)continue
+   anchor.copy(model.position);anchor.y+=.95
+   anchor.applyMatrix4(camera.matrixWorldInverse)
+   const z=-anchor.z
+   if(z<1||z>=85)continue
+   anchor.applyMatrix4(camera.projectionMatrix)
+   if(Math.abs(anchor.x)>=1||Math.abs(anchor.y)>=1)continue
+   const u=mesh.material.uniforms
+   const scale=T.MathUtils.clamp(innerHeight/810,.84,1.35)*(.6+.52/(1+z/22))
+   u.anchor.value.set(anchor.x,anchor.y,z)
+   u.size.value.set(2*width*scale/innerWidth,96*scale/innerHeight)
+   u.lift.value=(height-.95)*camera.projectionMatrix.elements[5]/z+.012
+   u.fade.value=(1-T.MathUtils.smoothstep(z,46,85))*(1-T.MathUtils.smoothstep(Math.abs(anchor.x),.88,1))
+   mesh.visible=true
+  }
+ }
  let level=0,lastRatio=0
  const warmed=new Set()
  // Submit an actual draw for first-use materials and textures before the race.
@@ -124,13 +294,14 @@ export function graphics(renderer,scene,camera,sun){
   }
  }
  function course(dark){
+  uniforms.gradeMap.value=grades[+dark]
   daylight.value=dark?0:1
   uniforms.night.value=+dark
   key.copy(sun.position).normalize().multiplyScalar(70)
   right.crossVectors(camera.up,key).normalize();up.crossVectors(key,right).normalize()
   scene.environment=skies[+dark]??=environment(renderer,dark)
  }
- function draw(p,f){
+ function draw(p,f,models){
   const q=settings.quality
   if(level!==q){
    level=q
@@ -162,7 +333,8 @@ export function graphics(renderer,scene,camera,sun){
   sun.position.copy(sun.target.position).add(key)
   scene.environmentIntensity=settings.reflections*(uniforms.night.value?.42:.31)
   renderer.setRenderTarget(target);prepare();renderer.render(scene,camera)
+  updateTags(models)
   renderer.setRenderTarget(null);renderer.render(quad,screen)
  }
- return {settings,course,draw}
+ return {settings,course,draw,clearTags,addTag}
 }

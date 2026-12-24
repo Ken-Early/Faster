@@ -34,10 +34,25 @@ test('branch handling and optional open-course recovery',()=>{
 })
 test('drifting earns turbo, ready cue fires once, turbo boosts, reverse does not finish',()=>{
  const c=create(['bellows'])[0]
- Object.assign(c,{distance:120,d:0,v:19})
+ Object.assign(c,{distance:40,v:25,turbo:99.9,driftCharge:34.9})
+ c.travelHeading=bearing(c.distance,c.branch)-.5
  let cues=0
- for(let n=0;n<1200;n++)tick([c],[{gas:1,turn:Math.sin(n*.035)}],n*step,(q,e)=>{if(e==='ready')cues++})
+ let qualifications=0
+ const emit=(_,event)=>{
+  if(event==='ready')cues++
+  if(event==='drift-qualified')qualifications++
+ }
+ tick([c],[{gas:1}],step,emit)
+ assert.equal(qualifications,1)
+ assert.equal(c.turbo,99.9)
+ assert.equal(c.ready,false)
+ c.travelHeading=undefined
+ c.yaw=0
+ c.slide=0
+ tick([c],[{gas:1}],2*step,emit)
+ tick([c],[{gas:1}],3*step,emit)
  assert.equal(c.ready,true);assert.equal(cues,1)
+ assert.equal(qualifications,1)
  tick([c],[{gas:1,boost:true}],30)
  assert.equal(c.ready,false);assert.ok(c.pulse>0);assert.equal(c.turbo,0)
  c.distance=2*L+.01;c.v=-5;c.lap=3;c.finish=0
@@ -57,7 +72,7 @@ test('steer back from shallow water without recovery',()=>{
  }
  assert.ok(wet&&!c.offRoad&&!c.ghost&&c.v>0)
 })
-test('aligned sideways travel does not count as drift',()=>{
+test('aligned sideways travel does not count as drift and short drifts earn no turbo',()=>{
  const c=create(['spindle'])[0]
  Object.assign(c,{distance:40,v:25,yaw:.35,slide:Math.sin(.35)*25,steer:.6})
  tick([c],[{gas:1,turn:.6}],step)
@@ -65,7 +80,19 @@ test('aligned sideways travel does not count as drift',()=>{
  c.slide=-6
  c.travelHeading=bearing(c.distance,c.branch)+Math.atan2(c.slide,c.v*Math.cos(c.yaw))
  tick([c],[{gas:1,turn:.6}],2*step)
- assert.ok(c.drifting&&c.turbo>0)
+ assert.equal(c.drifting,true)
+ assert.equal(c.turbo,0)
+ assert.ok(c.driftCharge>0)
+ const awards=[]
+ c.yaw=0
+ c.slide=0
+ c.travelHeading=undefined
+ c.steer=0
+ for(let n=3;n<=4;n++)tick([c],[{gas:1}],n*step,(_,name,other,gained)=>{if(name==='drift-turbo')awards.push(gained)})
+ assert.equal(c.drifting,false)
+ assert.equal(c.turbo,0)
+ assert.equal(c.driftCharge,0)
+ assert.deepEqual(awards,[])
 })
 test('the first crest launches both machines at speed and lets them land',()=>{
  for(const type of ['spindle','bellows']){
@@ -91,6 +118,21 @@ test('draft charges turbo only when lined up behind another racer',()=>{
  pair[0].d=5
  tick(pair,[{gas:1},{gas:1}],2*step)
  assert.equal(pair[0].drafting,false)
+})
+test('drafting has separate entry and exit limits',()=>{
+ const pair=create(['spindle','bike']).slice(0,2)
+ function check(gap,offset=0){
+  pair.forEach((c,i)=>Object.assign(c,{distance:10+i*gap,v:23,d:i*offset}))
+  tick(pair,[{gas:1},{gas:1}],step)
+  return pair[0].drafting
+ }
+ assert.equal(check(39),false)
+ assert.equal(check(37),true)
+ assert.equal(check(40),true)
+ assert.equal(check(42),false)
+ assert.equal(check(20,2.7),true)
+ assert.equal(check(20,3),true)
+ assert.equal(check(20,3.3),false)
 })
 test('a rear impact damages both and throws the lighter bike harder',()=>{
  const pair=create(['bellows','bike']).slice(0,2)
@@ -151,4 +193,25 @@ test('off-road finish crossing resets onto track before the finish line',()=>{
   assert.ok(Math.abs(c.d)<1)
   assert.ok(c.ghost>0)
  }finally{tune.assist=saved}
+})
+
+test('takeoff rewards one fresh drift tap, never distance or a held brake',()=>{
+ function fly(press,initial=0){
+  const [c]=create(['spindle'])
+  Object.assign(c,{distance:5,v:38,d:0,turbo:initial})
+  let awards=0
+  for(let j=-12;j<=28;j++){
+   if(j===0)c.vy=10
+   tick([c],[{gas:1,drift:press(j)}],(j+13)*step,(_,name)=>{if(name==='jump-turbo')awards++})
+  }
+  assert.ok(c.jumpMeters>12)
+  return [c.turbo,awards]
+ }
+ assert.deepEqual(fly(()=>false),[0,0])
+ assert.deepEqual(fly(()=>true),[0,0])
+ assert.deepEqual(fly(j=>j===-4),[25,1])
+ assert.deepEqual(fly(j=>j===0||j===5),[25,1])
+ assert.deepEqual(fly(j=>j===7),[25,1])
+ assert.deepEqual(fly(j=>j===14),[0,0])
+ assert.deepEqual(fly(j=>j===0,90),[100,1])
 })

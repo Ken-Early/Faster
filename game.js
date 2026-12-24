@@ -1,12 +1,12 @@
 import {graphics} from './lighting.js'
 import {makeRoadLife} from './roadlife.js'
 import {buildForest} from './forest.js'
-import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel} from './sim.js'
+import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel,slipstreamCharging} from './sim.js'
 import * as T from 'three'
 import {makeVehicle} from './vehicles.js'
 import {scenery} from './scenery.js'
 import {buildTrack} from './track.js'
-import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L,maxVehicleDamage} from './sim.js'
+import {create,tick,step,wrap,pose,lane,bearing,delta,clamp,L,maxVehicleDamage,damageSpeedPenalty} from './sim.js'
 import {Sound} from './audio.js'
 import {makeSuspension} from './suspension.js'
 
@@ -73,7 +73,9 @@ function model(id,type){
  const m=vehicles.get(key);m.visible=true;return m
 }
 function setup(grid=types){
- life.clear();night?.clear();suspensions.clear()
+ lighting.clearTags()
+ sound.clearRivals()
+ life.clear();night?.clear();suspensions.clear();track.resetArrowPosts()
  cars=create(grid).slice(0,racing?grid.length:4)
  vehicles.forEach(m=>m.visible=false)
  models=cars.map(c=>model(c.id,c.type))
@@ -107,13 +109,14 @@ function launch(grid){
  const meter=$('hud').querySelector('.meter')
  meter.insertAdjacentHTML('beforeend',[20,40,60,80].map(n=>`<span style="bottom:${n}%"></span>`).join('')+'<em></em>')
  meter.parentElement.insertAdjacentHTML('beforeend','<div class="slipstream" hidden><strong>Slipstream</strong><span>Turbo charging</span></div>')
+ meter.parentElement.insertAdjacentHTML('beforeend','<div class="damage-alert" role="status" hidden><strong>Damage penalty</strong><span></span></div>')
 }
 function pause(){
  if(racing){showLeave();return}
  if(mode==='paused'){mode=time<0?'grid':'race';$('panel').hidden=true;document.body.className='playing';return}
  if(mode!=='race'&&mode!=='grid')return
  mode='paused';keys.clear();document.body.className='';$('count').textContent=''
- $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.':'Left · Seawall &nbsp; / &nbsp; Right · Channel<br>Following tide on laps 1 and 3. Opposing current on lap 2.')+'<br>Link drifts within 1.4s for up to 2× turbo gain.<br>Steer in the air · Earn turbo beyond 12 m.<br>Gold stars · +150 points. Missed checkpoints · −100 points.</div>'
+ $('heading').textContent='PAUSED';$('scores').innerHTML='<div class="info">'+(forest?'Hollow Pines · 3 laps<br>Follow the green markers and boost through the mud.<br>Full damage knocks out your headlights.<br>':'Following tide on laps 1 and 3. Opposing current on lap 2.<br>')+'Tap Space (drift) at takeoff for +25% turbo.<br>Gold stars · +150 points. Missed checkpoints · −100 points.</div>'
  $('again').textContent='Resume';$('panel').hidden=false
 }
 function results(){
@@ -152,6 +155,15 @@ function showFinishRows(order,racerName){
 function format(n){return Math.floor(n/60)+':'+(n%60).toFixed(2).padStart(5,'0')}
 function toggleSound(){sound.unlock();sound.mute(!sound.muted);$('sound').textContent=(sound.muted?'Sound off':'Sound on')+'   [M]'}
 $('sound').onclick=toggleSound
+try{sound.musicOff=localStorage.getItem('faster.music')==='off'}catch{}
+function labelMusic(){$('music').textContent=(sound.musicOff?'Music off':'Music on')+'   [N]'}
+labelMusic()
+$('music').onclick=()=>{
+ sound.unlock()
+ sound.musicOff=!sound.musicOff
+ try{localStorage.setItem('faster.music',sound.musicOff?'off':'on')}catch{}
+ labelMusic()
+}
 for(const id of ['solo','online',...options])$(id).onclick=()=>{
  sound.unlock();sound.cue('select')
  if(id==='solo'||id==='online'){
@@ -166,13 +178,14 @@ $('again').onclick=()=>racing?showLeave():mode==='paused'?pause():begin()
 addEventListener('keydown',e=>{
  if(e.target===$('racer')){if(e.code==='Enter'){e.preventDefault();$('racer').blur();begin()}return}
  if(ranked&&(e.code==='Backquote'||e.code==='F2'))return
- if(e.target.matches('#debug input')&&e.code.startsWith('Arrow'))return
+ if(e.target.closest('#debug')&&['Enter','Space','ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.code))return
  if(e.code==='Enter'||e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault()
  if(e.code==='Backquote'||e.code==='F2'){e.preventDefault();if(!e.repeat)toggleTune();return}
  keys.add(e.code);if(e.repeat)return
  if(e.code==='KeyL'){if(document.pointerLockElement)releaseMouse();else captureMouse()}
  if(e.code==='Escape'||e.code==='KeyP')pause()
  if(e.code==='KeyM')toggleSound()
+ if(e.code==='KeyN'&&!e.repeat)$('music').click()
  if(e.code==='Enter'){if(mode==='dock'||mode==='results')begin();else if(mode==='paused')pause()}
  if(mode==='dock'&&!queued&&['ArrowRight','ArrowLeft'].includes(e.code))$(options[(options.indexOf(types[0])+options.length+(e.code==='ArrowRight'?1:-1))%options.length]).click()
 })
@@ -186,6 +199,28 @@ function input(pad){
  gas:held('KeyW','ArrowUp')?1:btn(7),brake:held('KeyS','ArrowDown')?1:btn(6),drift:held('Space','Numpad0')||!!btn(2),boost:held('ShiftLeft','ShiftRight')||(!blockBoost&&btn(0)),reset:held('KeyR','Slash')||btn(3)}
 }
 function event(c,name,other,closing){
+ if(c.id===seat&&name==='land'&&closing!=null&&c.impact>.55){
+  c.landingAt=clock
+  c.landingKick=(c.impact-.55)/.45
+ }
+ const showDriftTurbo=name==='drift-qualified'&&clock>=(c.nextDriftNotice??0)
+ if(c.id===seat&&(name==='jump-turbo'||showDriftTurbo)){
+  if(showDriftTurbo){
+   c.nextDriftNotice=clock+2
+   sound.cue('charge')
+  }else if(!c.ready)sound.cue('charge')
+  const pop=document.createElement('div')
+  pop.className='jump-turbo'
+  pop.textContent='+Turbo'
+  $('hud').querySelector('.view').append(pop)
+  pop.onanimationend=()=>pop.remove()
+ }
+ if(c.id!==seat&&(name==='boost'||name==='hit'))sound.rivalCue(c.id,name,c.type)
+ if(name==='arrow-post'){
+  track.breakArrowPost(other.id,c,closing,clock)
+  if(c.id===seat)sound.cue('hit')
+  return
+ }
  if(name==='land'&&closing>=.5)life.landingDust(c,closing)
  if(name==='bones'){
   night.scatter(c,other)
@@ -198,6 +233,7 @@ function event(c,name,other,closing){
  }
  if(c.id!==seat||c.finish&&name!=='finish')return
  if(name==='reset'){
+  c.landingKick=0
   c.resetDropUntil=clock+resetDropDuration
   c.cameraY=undefined
   const notice=$('hud').querySelector('.reset-toast')
@@ -214,7 +250,7 @@ function event(c,name,other,closing){
   c.checkpointAlertUntil=clock+2.4
   sound.cue('penalty')
  }else if(text){c.message=text;c.until=time+1.15}
- if(['land','ready','boost','hit','lap','finish'].includes(name))sound.cue(name)
+ if(['land','ready','boost','hit','lap','finish'].includes(name))sound.cue(name,name==='land'?c.impact:1,c.type)
 }
 function label(el,text){
  if(el.textContent!==text)el.textContent=text
@@ -228,8 +264,16 @@ function hud(c){
  if(v[2].speed!==speed){v[2].speed=speed;v[2].innerHTML='<b>'+speed+'</b> <small>KM/H</small>'}
  label(v[3],c.ready?(usingPad?'READY [A]':'READY [SHIFT]'):Math.floor(c.turbo)+'%')
  v[3].dataset.ready=String(c.ready)
- const slipstream=c.drafting&&c.turbo<100&&!c.finish
+ const slipstream=c.draftFade>0
  v[12].hidden=!slipstream
+ v[12].style.opacity=c.draftFade
+ const damageAlert=v[13]
+ if(c.damage>(damageAlert.previousDamage??0)){
+  damageAlert.expires=clock+2.4
+  label(damageAlert.lastElementChild,'−'+(100*damageSpeedPenalty(c.damage)).toFixed(1)+'% top speed')
+ }
+ damageAlert.previousDamage=c.damage
+ damageAlert.hidden=!(clock<damageAlert.expires)||!!c.finish
  label(v[7],(c.points-c.penalty).toLocaleString()+' PTS')
  const progress=(time-c.badgeAt)/1.2
  v[8].hidden=!(progress>=0&&progress<1)
@@ -244,10 +288,11 @@ function hud(c){
  }
  v[4].firstChild.style.height=c.turbo+'%'
  v[4].dataset.drafting=String(slipstream)
+ v[4].dataset.ready=String(c.ready)
  for(let j=1;j<=4;j++)v[4].children[j].classList.toggle('charged',c.turbo>=20*j)
- const chain=c.chain>1?'CHAIN '+c.chain+' · '+(1+.25*(c.chain-1))+'×':c.drifting?'DRIFT':''
- const jump=c.jumpLabel?'AIR '+Math.floor(c.jumpMeters)+' M'+(c.jumpGain>=1?' · +'+Math.floor(c.jumpGain)+'%':''):''
- if(v[4].dataset.bonus!==(jump||chain))v[4].dataset.bonus=jump||chain
+ const drift=c.drifting?'DRIFT':''
+ const jump=c.jumpLabel?'AIR '+Math.floor(c.jumpMeters)+' M':''
+ if(v[4].dataset.bonus!==(jump||drift))v[4].dataset.bonus=jump||drift
  const rush=clamp((c.v-20)/27,0,1)
  v[6].style.opacity=Math.max(rush*.68,Math.min(.95,c.pulse*4))
  v[6].style.fill=forest?'#b4cbff':'#07050c'
@@ -279,7 +324,9 @@ function updateModel(c,dt){
  life.damage(m,c,dt,ride.travel,clock)
  const strength=Math.max(c.drift,c.skid*2)
  const plume=m.userData.plume
- plume.visible=!c.air&&(c.wet||strength>0)&&c.v>3
+ const onSand=!forest&&!c.wet&&ground(s,d).sand
+ m.userData.loose=forest?c.dirt:onSand
+ plume.visible=!c.air&&!onSand&&(c.wet||strength>0)&&Math.abs(c.v)>3
  plume.count=2*Math.ceil(c.wet?12+9*strength:3+18*strength)
  plume.material.color.setHex(c.wet?0xe5fcff:0xd8cbbb)
  if(c.wet)plume.material.color.multiplyScalar(forest?.52:1.85)
@@ -313,6 +360,7 @@ function render(c,dt){
  c.cam=c.cam===undefined?dest:c.cam+delta(dest,c.cam)*(1-Math.exp(-dt*10))
  const angle=c.cam+(mode==='dock'?.57+.1*Math.sin(clock*.38):0)
  const f=new T.Vector3(Math.cos(angle),0,Math.sin(angle)),r=new T.Vector3(-f.z,0,f.x)
+ sound.traffic(cars,models,c.id,f,r,mode==='race')
  const preview=mode==='dock'
  camera.aspect=w/h;camera.fov=preview?43:59+(c.pulse?5:0)
  camera.updateProjectionMatrix()
@@ -330,9 +378,15 @@ function render(c,dt){
  // Keep the rear wheel in frame when the road climbs sharply ahead.
  const climb=Math.max(0,m.rotation.x-.2)
  look.y+=preview?.95:(-.68+grade*3)-climb*3.5
+ const elapsed=clock-c.landingAt
+ if(!preview&&c.landingKick&&elapsed>=0&&elapsed<.38){
+  const kick=c.landingKick*(1-elapsed/.38)**2
+  camera.position.y-=.34*kick*Math.sin(elapsed*41)
+  camera.position.addScaledVector(r,.075*kick*Math.sin(elapsed*57))
+ }
  camera.lookAt(look)
  if(forest){night.view(camera,c);forestBadges(clock,c)}else track(clock,c,cars)
- lighting.draw(p,f)
+ lighting.draw(p,f,racing&&(mode==='grid'||mode==='race')?models:null)
  if(mode==='race'||mode==='grid')hud(c)
 }
 function resize(){renderer.setSize(innerWidth,innerHeight,false)}
@@ -340,12 +394,13 @@ addEventListener('resize',resize);resize();renderer.setScissorTest(false)
 function driving(){
  return (mode==='grid'||mode==='race')&&$('panel').hidden&&$('debug').hidden
 }
+const mouseCaptureEnabled=!navigator.webdriver&&!new URLSearchParams(location.search).has('test')
 let captureOnDrive=false
 addEventListener('keydown',e=>{
  if(captureOnDrive&&!e.repeat&&/^(Key[WASD]|Arrow)/.test(e.code))captureMouse()
 })
 function captureMouse(){
- if(!driving()||document.pointerLockElement||navigator.userActivation?.isActive===false)return
+ if(!mouseCaptureEnabled||!driving()||document.pointerLockElement||navigator.userActivation?.isActive===false)return
  captureOnDrive=false
  try{$('game').requestPointerLock?.()?.catch(()=>{})}catch{}
 }
@@ -408,9 +463,9 @@ function pollController(now){
   else pause()
  }else if(back&&mode==='dock'&&ranked)$(queued?'start':'solo').click()
  else if(!driving()&&usingPad){
-  const rows=!debug.hidden?[$('closeTune'),$('defaults'),...debug.querySelectorAll('.setting')]:
-   !$('panel').hidden?[$('again'),$('exit'),$('sound'),$('tweak')]:
-   [...$('menu').querySelectorAll('.row'),$('identity'),$('start'),$('sound'),$('tweak')]
+  const rows=!debug.hidden?[$('closeTune'),$('tuneTabs'),...debug.querySelectorAll('.setting'),$('defaults')]:
+   !$('panel').hidden?[$('again'),$('exit'),$('sound'),$('music'),$('tweak')]:
+   [...$('menu').querySelectorAll('.row'),$('identity'),$('start'),$('sound'),$('music'),$('tweak')]
   const visible=rows.map(row=>[...(row.matches('button')?[row]:row.querySelectorAll('button,input'))]
    .filter(el=>!el.disabled&&el.getClientRects().length)).filter(row=>row.length)
   let i=visible.findIndex(row=>row.includes(padFocus))
@@ -470,7 +525,20 @@ function frame(now){
  }
  const c=cars[seat]
  const listener=c
- sound.update(listener.v,listener.wet,listener.pulse>0,listener.type,mode==='race',listener.drift,listener.air)
+ // Client-only envelope. Physics awards charge only while actually in the wake.
+ for(const car of cars){
+  const active=mode==='race'&&slipstreamCharging(car)
+  if(active)car.wakeLeader=car.draftTarget
+  if(mode!=='paused'){
+   car.draftBlend=clamp((car.draftBlend||0)+dt*(active?1/.32:-1/.48),0,1)
+   const x=car.draftBlend
+   car.draftFade=x*x*(3-2*x)
+  }
+ }
+ const station=wrap(listener.distance)
+ const loose=forest?listener.dirt:ground(station,lane(station,listener.branch)+listener.d).sand
+ sound.update(listener.v,listener.wet,listener.pulse>0,listener.type,mode==='race',listener.drift,listener.air,loose,forest,mode,
+  listener.turbo/100,listener.draftFade)
  if(!forest)ambient(clock)
  for(const car of cars)updateModel(car,mode==='paused'?0:dt)
  if(forest)night.update(cars,models,clock,mode==='race'?dt:0)
@@ -561,6 +629,7 @@ function connect(){
   if(m.kind==='start'){
    setQueue(false);racing=true;seat=m.id;roster=m.roster;targets=[]
    lastInput='';lastFrame=performance.now();keys.clear();launch(roster.map(p=>p.type))
+   roster.forEach((player,id)=>{if(id!==seat)lighting.addTag(id,player.name,player.type)})
    cars.forEach((c,i)=>{c.distance=-5;c.d=(i-(cars.length-1)/2)*3.3;c.place=i+1})
    $('exit').textContent='Forfeit race'
   }
@@ -596,7 +665,10 @@ function receiveFrame(m){
  })
  for(const [i,fall,dir] of m.trees)Object.assign(hazards[i],{fall,dir})
  m.bones.forEach((v,i)=>skeletons[i].cooldown=v)
- for(const [id,name,other,speed] of m.events)event(cars[id],name,name==='bones'?skeletons[other]:cars[other],speed)
+ for(const [id,name,other,speed] of m.events){
+  const target=name==='arrow-post'?{id:other}:name==='bones'?skeletons[other]:cars[other]
+  event(cars[id],name,target,speed)
+ }
  $('opponents').textContent=[...cars].sort((a,b)=>a.place-b.place).map(c=>
   (c.left?'OUT':c.place)+'  '+roster[c.id].name+(c.id===seat?'  ◀':'')).join('\n')
 }
@@ -629,7 +701,41 @@ const debug=$('debug'),defaults={...tune,...lighting.settings}
 function toggleTune(){debug.hidden=!debug.hidden}
 $('tweak').onclick=toggleTune
 $('closeTune').onclick=toggleTune
+const tabs=document.createElement('div')
+tabs.id='tuneTabs'
+tabs.setAttribute('role','tablist')
+tabs.setAttribute('aria-label','Tuning categories')
+debug.insertBefore(tabs,$('defaults'))
+const groups={}
+for(const title of ['Style','Graphics','Driving','Physics']){
+ const tab=document.createElement('button'),panel=document.createElement('div')
+ tab.textContent=title
+ tab.id='tab'+title
+ tab.setAttribute('role','tab')
+ panel.id='tune'+title
+ panel.setAttribute('role','tabpanel')
+ panel.setAttribute('aria-labelledby',tab.id)
+ tab.setAttribute('aria-controls',panel.id)
+ tabs.append(tab)
+ debug.insertBefore(panel,$('defaults'))
+ groups[title]=panel
+ tab.onclick=()=>{
+  for(const button of tabs.children){
+   button.setAttribute('aria-selected',String(button===tab))
+   button.tabIndex=button===tab?0:-1
+   groups[button.textContent].hidden=button!==tab
+  }
+ }
+ tab.onkeydown=e=>{
+  if(!['ArrowLeft','ArrowRight'].includes(e.key))return
+  e.preventDefault()
+  const next=e.key==='ArrowRight'?tab.nextElementSibling||tabs.firstElementChild:tab.previousElementSibling||tabs.lastElementChild
+  next.click();next.focus()
+ }
+}
+tabs.firstElementChild.click()
 for(const [key,label,min,max,inc] of [
+ ['kuwahara','Kuwahara filter',0,1,.05],['inkWeight','Variable ink weight',0,1,.05],['lut','Color grade (LUT)',0,1,.05],
  ['quality','Graphics 1 Low / 2 High / 3 Ultra',1,3,1],
  ['nativeResolution','Force native resolution',0,1,1],
  ['exposure','Exposure',.5,2,.05],['reflections','Reflections',0,2,.05],['shadows','Shadow darkness',0,1,.05],
@@ -660,5 +766,8 @@ for(const [key,label,min,max,inc] of [
  }
  $('defaults').addEventListener('click',()=>{slider.value=defaults[key]*factor;update()})
  slider.value=saved??defaults[key]*factor
- update();debug.insertBefore(row,$('defaults'))
+ const category=['kuwahara','inkWeight','lut','ink','bloom'].includes(key)?'Style':
+  key in lighting.settings?'Graphics':['gravity','suspension','grip','water'].includes(key)?'Physics':'Driving'
+ slider.id='setting-'+key
+ update();groups[category].append(row)
 }

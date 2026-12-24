@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Faster • Boost previews</title>
+<style>body{background:#0b1120;color:#fff4d6;font:17px system-ui;margin:8vh auto;width:min(92%,580px)}h1{font:italic 900 48px Impact,system-ui;margin:0;color:#fff346}button{display:flex;align-items:center;width:100%;margin:10px 0;padding:16px;border:0;background:#202d45;color:inherit;cursor:pointer;text-align:left;font:inherit;gap:18px;border-left:5px solid #38dee5}button:hover{background:#324668}button.live{background:#fff346;color:#0b1120}b{font:italic 900 30px Impact,system-ui}small{display:block;opacity:.78;margin-top:4px}button:after{content:"▶";margin-left:auto}button.live:after{content:"◼"}</style>
+<h1>FASTER / BOOST</h1><p>Click a sound or press 1–5 to compare.</p>
+<script>
+const player=new Audio()
+const clear=()=>document.querySelector('.live')?.classList.remove('live')
+player.onended=clear
+const buttons=[['KartI','I · Spring Launch / Miata','Bouncy pop into a fast rush'],['KartJ','J · Power Pad / Spindle','Rounded electric punch and turbine swell'],['KartK','K · Slingshot / Bike','Short windup, heavy kick, longer growl'],['KartL','L · Starburst / Bellows','Sharp metallic flash and bright air rush'],['D','D · Original boost','Original hybrid for comparison']].map(([file,name,desc],i)=>{
+ const b=document.createElement('button')
+ b.innerHTML='<b>'+(i+1)+'</b><span><strong>'+name+'</strong><small>'+desc+'</small></span>'
+ b.onclick=()=>{clear();player.src=file+'.wav';b.classList.add('live');player.play().catch(clear)}
+ document.body.append(b);return b
+})
+onkeydown=e=>{if(!e.repeat)buttons[Number(e.key)-1]?.click()}
+</script>
+

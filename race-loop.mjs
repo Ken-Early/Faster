@@ -20,7 +20,7 @@ function state(){
  const trees=[]
  if(forest)hazards.forEach((h,i)=>{if(h.fall)trees.push([i,h.fall,h.dir])})
  post({kind:'state',time:frame*step,deadline,trees,bones:skeletons.map(s=>s.cooldown),
-  cars:cars.map(({lastLog,collected,...c})=>({...c,score:raceScore(c),collected:[...collected]})),events:events.splice(0)})
+  cars:cars.map(({lastLog,collected,brokenArrowPosts,...c})=>({...c,score:raceScore(c),collected:[...collected]})),events:events.splice(0)})
 }
 function end(cancel=false){
  if(ended)return

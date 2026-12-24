@@ -1,4 +1,5 @@
 import * as coast from './coast.js'
+import embankmentPaint from './embankment-paint.js'
 import {pose,lane,seaLevel,L} from './sim.js'
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -296,20 +297,28 @@ export function scenery(scene,track) {
     rotors.push([rotor,rand()*TAU,.52+rand()*.19]);
   }
   const cliffs=new THREE.BufferGeometry();
-  const positions=[],colors=[];
+  const positions=[],colors=[],rockUV=[];
   const palette=coast.palette.map(hex=>new THREE.Color('#'+hex));
   coast.indices.forEach((index,i)=>{
     const start=index*3;
-    positions.push(coast.positions[start],coast.positions[start+1],coast.positions[start+2]);
+    const [x,y,z]=coast.positions.slice(start,start+3);
+    positions.push(x,y,z);
+    const azimuth=(Math.atan2(x,z)+TAU)%TAU;
+    rockUV.push(azimuth*2.4+y*.0017,THREE.MathUtils.clamp((y+3)/39,0,1));
     palette[coast.shades[Math.floor(i/3)]].toArray(colors,colors.length);
   });
   cliffs.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   cliffs.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
-  const rock=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
+  cliffs.setAttribute('uv',new THREE.Float32BufferAttribute(rockUV,2));
+  const cliffPaint=new THREE.TextureLoader().load(embankmentPaint);
+  cliffPaint.colorSpace=THREE.SRGBColorSpace;
+  cliffPaint.wrapS=THREE.MirroredRepeatWrapping;
+  cliffPaint.anisotropy=8;
+  const rock=new THREE.MeshBasicMaterial({map:cliffPaint,vertexColors:true,side:THREE.DoubleSide});
   rock.onBeforeCompile=shader=>{
     shader.vertexShader='varying vec3 rockPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nrockPoint=position;');
-    shader.fragmentShader='varying vec3 rockPoint;\n'+shader.fragmentShader.replace('#include <color_fragment>',`
+    shader.fragmentShader='varying vec3 rockPoint;\n'+shader.fragmentShader.replace('#include <map_fragment>','').replace('#include <color_fragment>',`
       #include <color_fragment>
       vec3 p=rockPoint;
       float strata=p.y*.19+p.x*.009+sin(p.z*.061)*.28+sin(p.x*.12+p.z*.07)*.06;
@@ -319,7 +328,13 @@ export function scenery(scene,track) {
       float lip=(1.-smoothstep(.012,.065,abs(fract(strata)-.51)))*wear;
       float fade=1.-smoothstep(130.,480.,distance(cameraPosition,p));
       float bands=smoothstep(.46,.51,fract(strata*.48))-.5;
-      diffuseColor.rgb*=1.+fade*(bands*.13-line*.23+lip*.17+sketch*.024);
+      vec3 pigment=texture2D(map,vMapUv).rgb;
+      float orange=smoothstep(.075,.48,pigment.r);
+      vec3 painted=mix(diffuseColor.rgb*vec3(.33,.42,.58),vec3(.69,.41,.25),orange);
+      painted*=.69+.51*smoothstep(.022,.20,pigment.g);
+      float distanceBlend=mix(.60,.86,fade);
+      diffuseColor.rgb=mix(diffuseColor.rgb,painted,distanceBlend);
+      diffuseColor.rgb*=1.+fade*(bands*.07-line*.12+lip*.10+sketch*.02);
     `);
   };
   scene.add(new THREE.Mesh(cliffs,rock));

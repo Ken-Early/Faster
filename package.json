@@ -9,6 +9,9 @@
   },
   "dependencies": {
     "openskill": "^5.0.1",
+    "quarks.core": "0.16.0",
+    "three": "0.170.0",
+    "three.quarks": "0.16.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {

@@ -1,3 +1,4 @@
+import {BatchedRenderer,ParticleSystem,ConstantValue,IntervalValue,RenderMode} from 'three.quarks'
 import * as T from 'three'
 import * as C from 'cannon-es'
 import {forest,ground,pose,wrap,lane,L} from './sim.js'
@@ -20,6 +21,68 @@ export function makeRoadLife(scene){
  const flameGeometry=new T.OctahedronGeometry(1)
  const smokeGeometry=new T.IcosahedronGeometry(1,1)
  const dustPuffs=[]
+ const sandPuffs=[],sandDelay=new Map()
+ const sandCanvas=document.createElement('canvas')
+ sandCanvas.width=sandCanvas.height=64
+ const sandBrush=sandCanvas.getContext('2d')
+ for(const [x,y,r] of [[31,33,27],[22,32,18],[44,33,16],[33,22,19],[33,43,16]]){
+  const shade=sandBrush.createRadialGradient(x,y,0,x,y,r)
+  shade.addColorStop(0,'#ffffff78')
+  shade.addColorStop(.43,'#ffffff45')
+  shade.addColorStop(1,'#ffffff00')
+  sandBrush.fillStyle=shade
+  sandBrush.fillRect(0,0,64,64)
+ }
+ const sandTexture=new T.CanvasTexture(sandCanvas)
+ function updateSand(cars,dt){
+  for(const puff of sandPuffs){
+   const {sprite,velocity}=puff
+   if(!sprite.visible)continue
+   puff.age+=dt
+   const life=puff.age/puff.duration
+   if(life>=1){sprite.visible=false;continue}
+   sprite.position.addScaledVector(velocity,dt)
+   velocity.multiplyScalar(Math.exp(-dt*1.45))
+   const spread=puff.size*(.70+life*1.95)
+   sprite.scale.set(spread*1.38,spread*.66,1)
+   sprite.material.opacity=puff.opacity*Math.min(1,life*24)*(1-life)**1.65
+  }
+  if(forest||dt<=0)return
+  for(const c of cars){
+   const speed=Math.abs(c.v)
+   if(c.left||c.air>.06||speed<3){sandDelay.delete(c.id);continue}
+   const s=wrap(c.distance),x=lane(s,c.branch)+c.d
+   const surface=ground(s,x)
+   if(!surface.sand||surface.wet){sandDelay.delete(c.id);continue}
+   const delay=(sandDelay.get(c.id)??0)-dt
+   sandDelay.set(c.id,delay)
+   if(delay>0)continue
+   const pace=Math.min(1,speed/22)
+   sandDelay.set(c.id,.115-.065*pace)
+   const p=pose(s,x),heading=p.a+c.yaw
+   const dx=Math.cos(heading),dz=Math.sin(heading)
+   for(const side of c.type==='bike'?[0]:[-1,1]){
+    let puff=sandPuffs.find(item=>!item.sprite.visible)
+    if(!puff){
+     if(sandPuffs.length>=112)break
+     const sprite=new T.Sprite(new T.SpriteMaterial({
+      map:sandTexture,color:0xe3c19a,depthWrite:false,opacity:0
+     }))
+     scene.add(sprite)
+     sandPuffs.push(puff={sprite,velocity:new T.Vector3()})
+    }
+    const rear=-Math.sign(c.v)*(1.08+Math.random()*.30)
+    const lateral=side*(.72+Math.random()*.2)
+    const {sprite,velocity}=puff
+    sprite.position.set(p.x+rear*dx-lateral*dz,p.y+.32,p.z+rear*dz+lateral*dx)
+    sprite.visible=true
+    sprite.material.opacity=0
+    sprite.material.rotation=(Math.random()-.5)*.65
+    velocity.set(dx*c.v*.37-dz*side*(.8+pace),.48+pace*.85,dz*c.v*.37+dx*side*(.8+pace))
+    Object.assign(puff,{age:0,duration:.66+pace*.36,size:.76+pace*.64,opacity:.60+pace*.24})
+   }
+  }
+ }
  function landingDust(c,strength){
   const p=pose(c.distance,lane(wrap(c.distance),c.branch)+c.d)
   const heading=pose(c.distance).a+c.yaw
@@ -132,49 +195,96 @@ export function makeRoadLife(scene){
   }
   if(mesh.count){mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true}
  }
- // Four tapered, travelling ribbons per drafting pair, in world coordinates.
- const steps=18
- function makeWake(){
-  const geometry=new T.BufferGeometry(),indices=[]
-  const vertices=new T.BufferAttribute(new Float32Array(4*(steps+1)*6),3)
-  for(let j=0;j<4;j++)for(let i=0;i<steps;i++){
-   const k=2*(j*(steps+1)+i)
-   indices.push(k,k+1,k+2,k+2,k+1,k+3)
+  // Two counter-rotating wakes, feathered across their width and along the gap.
+ const steps=48, wakeGeo=new T.BufferGeometry(), indices=[]
+ const vertices=new T.BufferAttribute(new Float32Array(2*(steps+1)*5*3),3)
+ const colors=[]
+ for(let side=0;side<2;side++)for(let i=0;i<=steps;i++){
+  const fade=Math.sin(Math.PI*i/steps)
+  for(let j=0;j<5;j++){
+   colors.push(.3,1,1.3,fade*[0,.09,.38,.1,0][j])
+   const k=(side*(steps+1)+i)*5+j
+   if(i<steps&&j<4)indices.push(k,k+1,k+5,k+5,k+1,k+6)
   }
-  geometry.setAttribute('position',vertices);geometry.setIndex(indices)
-  const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({color:0xb0faff,transparent:true,
-   opacity:.74,depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending}))
-  mesh.frustumCulled=false;scene.add(mesh)
-  return mesh
  }
- const localWake=makeWake()
+ wakeGeo.setIndex(indices)
+ wakeGeo.setAttribute('position',vertices)
+ wakeGeo.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+ const localWake=new T.Mesh(wakeGeo,new T.MeshBasicMaterial({vertexColors:true,transparent:true,
+  depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending,forceSinglePass:true}))
+ const sink=new T.Vector3(),source=new T.Vector3(),across=new T.Vector3()
+ const batchVFX=new BatchedRenderer()
+ const glint=document.createElement('canvas')
+ glint.width=glint.height=64
+ const ctx=glint.getContext('2d'),halo=ctx.createRadialGradient(32,32,0,32,32,32)
+ halo.addColorStop(0,'#ffffff');halo.addColorStop(.18,'#baffff')
+ halo.addColorStop(.36,'#37ebff99');halo.addColorStop(1,'#00cfff00')
+ ctx.fillStyle=halo;ctx.fillRect(0,0,64,64)
+ const texture=new T.CanvasTexture(glint)
+ texture.colorSpace=T.SRGBColorSpace
+ let serial=0,wakeFade=0
+ const motes=new ParticleSystem({
+  looping:true,worldSpace:true,renderMode:RenderMode.BillBoard,
+  startLife:new IntervalValue(.72,1.05),startSize:new IntervalValue(.15,.32),
+  emissionOverTime:new ConstantValue(44),
+  material:new T.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false,blending:T.AdditiveBlending}),
+  behaviors:[{
+   initialize(p){p.side=serial++%2?1:-1;p.phase=serial*2.4;p.velocity.set(0,0,0)},
+   frameUpdate(){},reset(){},
+   update(p){
+    // Follow both moving endpoints through turns and elevation changes.
+    const u=Math.min(1,p.age/p.life),a=u*8+p.phase
+    const spread=(1-T.MathUtils.smoothstep(u,.81,1))*(.74+.98*u+.42*Math.cos(a))
+    p.position.copy(source).lerp(sink,u*(1.6-.6*u)).addScaledVector(across,p.side*spread)
+    p.position.y+=(.92+.48*Math.sin(a))*(1-u)
+    p.color.w=wakeFade*Math.min(1,8*u,10*(1-u))
+   }
+  }]
+ })
+ batchVFX.addSystem(motes)
+ scene.add(batchVFX,motes.emitter)
+ batchVFX.visible=false
+ localWake.frustumCulled=false
  localWake.visible=false
- function draft(c,models,clock,viewer){
+ scene.add(localWake)
+ function draft(c,models,clock,viewer,dt){
   const model=models[c.id],data=model.userData
-  const active=c.drafting&&c.turbo<100&&!c.ghost&&!c.air&&!c.finish
-  for(const panel of data.panels)panel.material.emissive.setHex(active?0x155668:0)
+  const fade=c.draftFade||0
+  if(!data.inkParts){
+   data.inkParts=[]
+   model.traverse(m=>{if(m.userData.chargeInk)data.inkParts.push(m.userData.chargeInk)})
+  }
+  const pulse=.5+.5*Math.sin(clock*8)
+  for(const ink of data.inkParts)ink.value=fade*(.56+.44*pulse)
   if(c.id!==viewer)return
-  const mesh=localWake
-  if(!active){mesh.visible=false;return}
-  mesh.visible=true
-  const start=models[c.draftTarget].position,end=model.position
+  const active=fade>0&&!!models[c.wakeLeader]
+  localWake.material.opacity=wakeFade=fade
+  localWake.visible=active
+  if(!active){
+   if(batchVFX.visible)motes.restart()
+   batchVFX.visible=false
+   return
+  }
+  const start=models[c.wakeLeader].position,end=model.position
   const dx=end.x-start.x,dz=end.z-start.z,length=Math.max(.1,Math.hypot(dx,dz))
-  const vertices=mesh.geometry.attributes.position
+  const rightX=-dz/length,rightZ=dx/length
   let k=0
-  for(let j=0;j<4;j++){
-   const side=j%2?1:-1,high=j>=2
-   const phase=(clock*1.65+j*.27)%1
-   for(let i=0;i<=steps;i++){
-    const u=i/steps,t=(u*.52+phase*.48)
-    const along=1.2+t*Math.max(.1,length-2.7)
-    const width=(high?.042:.065)*Math.sin(Math.PI*u)*Math.sin(Math.PI*phase)
-    const offset=side*(.77+t*.65+.13*Math.sin(8*t-clock*6+j))
-    const x=start.x+(dx*along-dz*offset)/length,z=start.z+(dz*along+dx*offset)/length
-    const y=start.y+(end.y-start.y)*along/length+(high?1.05:.46)+.13*Math.sin(10*t-clock*7+j)
-    vertices.setXYZ(k++,x,y-width,z);vertices.setXYZ(k++,x,y+width,z)
+  for(const side of [-1,1])for(let i=0;i<=steps;i++){
+   const u=i/steps,t=1/length+u*(1-1.6/length)
+   const a=u*9-clock*5,r=.16+.48*u
+   for(let j=-2;j<=2;j++){
+    const off=side*(.76+u*.9+(r+j*.105)*Math.cos(a))
+    vertices.setXYZ(k++,start.x+dx*t+rightX*off,
+     start.y+(end.y-start.y)*t+.86+(r+j*.105)*Math.sin(a),start.z+dz*t+rightZ*off)
    }
   }
   vertices.needsUpdate=true
+  // Fan outward around the chassis, then draw the motes into the rear intake.
+  sink.set(0,c.type==='bellows'?1:.65,c.type==='bike'?1.1:1.68).applyQuaternion(model.quaternion).add(end)
+  source.copy(start)
+  across.set(rightX,0,rightZ)
+  batchVFX.visible=true
+  batchVFX.update(dt)
  }
  function detach(mesh,c,index){
   const copy=mesh.clone(),body=new C.Body({mass:3,linearDamping:.18,angularDamping:.4})
@@ -263,14 +373,19 @@ export function makeRoadLife(scene){
   scene.add(group);crabs.push({group,s,start:[-3,2,0,4,-1][i%5]})
  }
  function clear(){
+  for(const {sprite} of sandPuffs)sprite.visible=false
+  sandDelay.clear()
   for(const {mesh} of dustPuffs)mesh.visible=false
   for(const pool of [sparks,chips]){pool.particles.length=0;pool.mesh.count=0}
   localWake.visible=false
+  batchVFX.visible=false
+  motes.restart()
   for(const {body,copy} of pieces){world.removeBody(body);scene.remove(copy);copy.material.dispose()}
   pieces.length=0
   for(const a of crabs)Object.assign(a,{x:a.start,run:0,fly:0,wait:0})
  }
  function update(cars,dt,clock,models,viewer){
+  updateSand(cars,dt)
   for(const puff of dustPuffs){
    const {mesh}=puff
    if(!mesh.visible)continue
@@ -283,7 +398,7 @@ export function makeRoadLife(scene){
    mesh.material.opacity=.22*puff.strength*(1-progress)**1.4
   }
   scatter(chips,dt);scatter(sparks,dt)
-  for(const c of cars)draft(c,models,clock,viewer)
+  for(const c of cars)draft(c,models,clock,viewer,dt)
   if(dt>0)world.step(1/60,dt,7)
   for(const piece of pieces){
    const {body,copy,rest}=piece

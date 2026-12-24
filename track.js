@@ -1,6 +1,8 @@
-import {ground,bump,seaLevel} from './sim.js'
+import {ground,bump,seaLevel,manualMove} from './sim.js'
+import banks from './embankments.js'
+import embankmentPaint from './embankment-paint.js'
 import * as T from 'three'
-import {bearing,delta,pose,lane,width,wrap,L,badges,breakwaterGuardrails,guardrailHeight} from './sim.js'
+import {bearing,pose,lane,width,wrap,L,badges,breakwaterGuardrails,guardrailHeight,breakwaterArrowPosts} from './sim.js'
 export function buildTrack(scene,badgesOnly=false){
  const ink='#121929',gold='#ffbd18',white='#fff6d8'
  function paint(draw,w=512,h=512){
@@ -77,28 +79,93 @@ export function buildTrack(scene,badgesOnly=false){
  x.fillStyle='#40343488'
  for(let j=0;j<1000;j++)x.fillRect([0,249,490][j%3]+Math.random()*22,Math.random()*512,2,Math.random()*6)
  })
- const sand=paint(x=>{
- x.fillStyle='#bf9560';x.fillRect(0,0,512,512)
- for(let i=0;i<950;i++){x.fillStyle=i%2?'#603f3640':'#ffe8ab60';x.fillRect(Math.random()*512,Math.random()*512,2+Math.random()*12,2)}
- })
+ const rockPaint=new T.TextureLoader().load(embankmentPaint)
+ rockPaint.colorSpace=T.SRGBColorSpace
+ rockPaint.anisotropy=8
+ rockPaint.wrapS=T.MirroredRepeatWrapping
+ const sand=new T.MeshBasicMaterial({map:rockPaint,side:T.DoubleSide})
+ const beach=paint((ctx,w,h)=>{
+  ctx.fillStyle='#cba77a'
+  ctx.fillRect(0,0,w,h)
+  let seed=9121
+  const grain=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
+  for(let i=0;i<3600;i++){
+   const x=grain()*w,y=grain()*h
+   ctx.fillStyle=['#8d68432e','#f4d9a889','#a884594c','#e4c29470'][i%4]
+   ctx.fillRect(x,y,1+i%6,1+i%3)
+  }
+ }).map
+ sand.onBeforeCompile=shader=>{
+  shader.uniforms.beachMap={value:beach}
+  shader.vertexShader='attribute float beachWeight; varying float sandy; varying vec2 beachPoint;\n'+
+   shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nsandy=beachWeight;beachPoint=position.xz;')
+  shader.fragmentShader='uniform sampler2D beachMap; varying float sandy; varying vec2 beachPoint;\n'+
+   shader.fragmentShader.replace('#include <map_fragment>',`
+    #include <map_fragment>
+    vec3 drySand=texture2D(beachMap,beachPoint*.23).rgb;
+    diffuseColor.rgb=mix(diffuseColor.rgb,drySand,sandy);
+   `)
+ }
+ // Compacted red earth, with paired ruts and broken tread impressions.
+ const clay=paint((ctx,w,h)=>{
+  let seed=371
+  const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
+  ctx.fillStyle='#b4693d';ctx.fillRect(0,0,w,h)
+  function fleck(x,y,r,len,color){
+   ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x-r,y)
+   ctx.lineTo(x+r*.4,y-len);ctx.lineTo(x+r,y+len*.3)
+   ctx.lineTo(x-r*.45,y+len);ctx.fill()
+  }
+  for(let i=0;i<2900;i++)fleck(rand()*w,rand()*h,1+rand()*13,4+rand()*58,i%3?'#ffbb591d':'#421f2a26')
+  for(const lane of [.235,.47,.765])for(const side of [-1,1]){
+   const x=lane*w+side*55
+   for(let y=0;y<h;y+=2){
+    const mid=x+9*Math.sin(y*2*Math.PI/h+lane*13)
+    ctx.globalAlpha=.6+.33*Math.sin(y*4*Math.PI/h+lane*22+side)
+    ctx.fillStyle='#552b2c77';ctx.fillRect(mid-14,y,28,2)
+    ctx.fillStyle='#ffd084aa';ctx.fillRect(mid+14,y,2+rand()*4,2)
+    if(y%16===0&&rand()>.2){
+     ctx.strokeStyle='#341f2999';ctx.lineWidth=4
+     ctx.beginPath();ctx.moveTo(mid-12,y);ctx.lineTo(mid,y+6);ctx.lineTo(mid+12,y);ctx.stroke()
+    }
+   }
+  }
+  ctx.globalAlpha=1
+  for(let i=0;i<9300;i++){
+   const x=rand()*w,y=rand()*h,r=.6+rand()**5*6
+   fleck(x,y,r,r*.72,'#45243399')
+   fleck(x+r*.18,y-r*.42,r*.85,r*.56,i%3?'#ffca7d99':'#9e5036')
+  }
+ },1024,768).map
  function strip(start,end,extent,mat,n,roadway=false){
- const v=[],uv=[],idx=[],colors=[]
+ const v=[],uv=[],idx=[],heights=[],beachWeights=[]
  for(let s=start;s<=end;s++){
  const [a,b]=extent(s)
  for(let j=0;j<=n;j++){
- const x=a+(b-a)*j/n,p=pose(s,x),h=ground(s,x).height
- v.push(p.x,h,p.z);uv.push(roadway?j/n:x/9,s/16)
- const mark=bump(s,x)>.03
- colors.push(mark?2.7:1,mark?1.48:1,mark?.22:1)
+ const x=a+(b-a)*j/n,p=pose(s,x),terrain=ground(s,x),h=terrain.height
+ v.push(p.x,h,p.z)
+ if(mat===sand){
+  // Use the same mapping across the joins between shoulder strips.
+  const fork=s>=340&&s<=660
+  const offset=fork?Math.min(Math.abs(x-lane(s,'road')),Math.abs(x-lane(s,'water')))-7:Math.abs(x)-width(s)
+  uv.push(s*12/L,1-Math.min(1,Math.max(0,offset)/10.5))
+  const channelBeach=fork&&x>=lane(s,'water')-7-.001
+  beachWeights.push(channelBeach?1:terrain.sand?T.MathUtils.smoothstep(seaLevel+1.1-h,0,.65):0)
+ }else uv.push(roadway?j/n:x/9,s/16)
+ if(mat===road)heights.push(bump(s,x))
  const i=v.length/3-1
  if(j&&s>start)idx.push(i-n-2,i-n-1,i,i-n-2,i,i-1)
  }}
  const g=new T.BufferGeometry()
- g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('color',new T.Float32BufferAttribute(colors,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx)
+ g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx)
+ if(mat===road)g.setAttribute('mound',new T.Float32BufferAttribute(heights,1))
  g.computeVertexNormals()
- const surface=new T.MeshStandardMaterial({map:mat.map,vertexColors:true,side:T.DoubleSide,roughness:mat===road?.69:.93,metalness:.02,bumpMap:mat.map,bumpScale:.028})
+ if(mat===sand)g.setAttribute('beachWeight',new T.Float32BufferAttribute(beachWeights,1))
+ const surface=mat===sand?sand:new T.MeshStandardMaterial({map:mat.map,side:T.DoubleSide,roughness:.69,metalness:.02,bumpMap:mat.map,bumpScale:.028})
  if(mat===road)surface.onBeforeCompile=shader=>{
-  shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
+  shader.uniforms.clayMap={value:clay}
+  shader.vertexShader='attribute float mound; varying float rise;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nrise=mound;')
+  shader.fragmentShader='uniform sampler2D clayMap; varying float rise;\n'+shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
    #include <roughnessmap_fragment>
    float shore=smoothstep(.29,.49,abs(vMapUv.x-.5));
    float damp=shore*smoothstep(.28,.72,sin(vMapUv.y*3.8)*.36+.5+.12*sin(vMapUv.x*76.));
@@ -121,6 +188,15 @@ export function buildTrack(scene,badgesOnly=false){
    float pavement=(1.-smoothstep(.415,.43,shoulder))*smoothstep(.006,.011,shoulder);
    diffuseColor.rgb*=1.+pavement*(repair*mix(-.34,.32,step(.54,seed.x+seed.y*.3))-.48*tar);
    roughnessFactor-=.13*repair*pavement;
+   vec3 soil=texture2D(clayMap,vMapUv).rgb;
+   float x=vMapUv.x;
+   float rim=rise-.065+.027*sin(33.*x+run)+.018*sin(102.*x+run*3.)+.075*(soil.r-.47);
+   float cover=smoothstep(.003,.034,rise)*smoothstep(-.024,.012,rim)*smoothstep(.008,.044,.5-shoulder);
+   float crest=smoothstep(.54,.84,rise);
+   vec3 earth=soil*mix(vec3(.59,.44,.48),vec3(1.32,1.5,1.48),smoothstep(.01,.32,rim));
+   earth+=crest*vec3(.19,.095,.029);
+   diffuseColor.rgb=mix(diffuseColor.rgb,earth,cover);
+   roughnessFactor=mix(roughnessFactor,.96,cover);
   `)
  }
  const stripMesh=new T.Mesh(g,surface);stripMesh.receiveShadow=true;scene.add(stripMesh)
@@ -177,6 +253,44 @@ export function buildTrack(scene,badgesOnly=false){
    if(row%17<11)ctx.fillRect(crest+74+18*Math.sin(angle*29),row,7,1)
   }
  })
+ const bankFoam=paint((ctx,w,h)=>{
+  for(let i=0;i<35;i++){
+   const x=(i+.2)*w/35
+   const reach=12+8*Math.sin(i*2.17)
+   ctx.fillStyle=i%3?'#def4e8a0':'#fff3c8e6'
+   ctx.beginPath()
+   ctx.moveTo(x,26)
+   ctx.quadraticCurveTo(x+14,7,x+reach,35)
+   ctx.quadraticCurveTo(x+reach*.73,84+(i%5)*18,x+3,59)
+   ctx.quadraticCurveTo(x+reach*.67,47,x,26)
+   ctx.fill()
+   ctx.fillRect(x+reach*.8,86+(i%4)*19,3+i%5,6)
+  }
+ },512,256).map
+ function paintedBankMesh(data,map,foam){
+  const [points,uv,indices]=data
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(points,3))
+  geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  geometry.setIndex(indices)
+  const material=new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,side:T.DoubleSide})
+  material.onBeforeCompile=shader=>{
+   shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+    #include <map_fragment>
+    float ends=min(vMapUv.x,1.-vMapUv.x);
+    diffuseColor.a*=smoothstep(.01,.12,ends);
+    ${foam?'':'diffuseColor.a*=1.-smoothstep(.89,1.,vMapUv.y);'}
+   `)
+  }
+  material.customProgramCacheKey=()=>foam?'painted-bank-foam':'painted-bank-rock'
+  const mesh=new T.Mesh(geometry,material)
+  mesh.renderOrder=foam?14:12
+  scene.add(mesh)
+ }
+ for(const bank of banks){
+  paintedBankMesh(bank.land,rockPaint,false)
+  paintedBankMesh(bank.foam,bankFoam,true)
+ }
  surf.transparent=true;surf.depthWrite=false
  for(const side of [-1,1]){
   for(const [start,end,branch] of [[0,340,'main'],[340,660,side<0?'road':'water'],[660,L,'main']]){
@@ -298,6 +412,83 @@ export function buildTrack(scene,badgesOnly=false){
 
  },512,256))
 
+ const arrowPosts=breakwaterArrowPosts.map(sign=>{
+  const {x,y,z,a,side,panelHeight}=sign
+  const rest=new T.Vector3(x,y+panelHeight*.5,z)
+  // Turn the face slightly toward the racing line on either side of the road.
+  const facing=-a-Math.PI/2-side*T.MathUtils.degToRad(14)
+  const group=new T.Group()
+  group.position.copy(rest)
+  group.rotation.y=facing
+  const post=new T.Mesh(new T.BoxGeometry(.33,panelHeight,.35),new T.MeshStandardMaterial({color:0x172132,roughness:.73}))
+  post.castShadow=true
+  // Put the artwork directly on the panel's +Z face. A separate plane
+  // just above it can flicker as the camera moves and depth precision changes.
+  const edge=post.material
+  const plate=new T.Mesh(new T.BoxGeometry(2.6,1.3,.075),
+   [edge,edge,edge,edge,arrows[side===1?0:1],edge])
+  plate.position.set(0,panelHeight*.5,.204)
+  plate.castShadow=true
+  group.add(post,plate)
+  scene.add(group)
+  return {group,rest,facing,panelHeight,side}
+ })
+ const arrowByStation=new Set(breakwaterArrowPosts.map(({s,branch,side})=>branch+':'+s+':'+side))
+ function breakArrowPost(id,c,speed,time){
+  const post=arrowPosts[id]
+  if(!post||post.impact)return
+  const sign=breakwaterArrowPosts[id]
+  const heading=(c.travelHeading??(bearing(c.distance,c.branch)+c.yaw))+(c.v<0?Math.PI:0)
+  const forward=new T.Vector3(Math.cos(heading),0,Math.sin(heading))
+  // Carry the sign ahead of the bumper before drag lets the car pass it.
+  const launch=speed*1.06+3.4
+  post.impact={time,last:time,s:sign.s,x:lane(sign.s,sign.branch)+sign.side*(sign.branch==='main'?width(sign.s):7),
+   heading:heading+Math.atan2(post.side*2.7,launch),speed:launch,
+   vy:5.8+Math.min(1.6,speed*.04)+Math.max(0,c.vy||0)*.55,
+   axis:new T.Vector3(forward.z,0,-forward.x),forward}
+ }
+ function resetArrowPosts(){
+  for(const post of arrowPosts){
+   post.impact=null
+   post.group.visible=true
+   post.group.position.copy(post.rest)
+   post.group.rotation.set(0,post.facing,0)
+  }
+ }
+ function updateArrowPosts(time){
+  for(const post of arrowPosts){
+   if(!post.impact)continue
+   const {group,facing,impact}=post
+   const age=time-impact.time
+   group.visible=age<5
+   if(!group.visible||impact.settled)continue
+   while(impact.last<time){
+    const dt=Math.min(1/60,time-impact.last)
+    impact.last+=dt
+    const move=manualMove(impact.s,impact.x,impact.heading,impact.speed*dt)
+    impact.s=wrap(impact.s+move.ds);impact.x=move.x
+    const floor=ground(impact.s,impact.x).height+.19
+    impact.vy-=19*dt
+    group.position.y+=impact.vy*dt
+    impact.speed*=Math.exp(-dt*(impact.bounced?6:impact.last-impact.time<.42?.26:2.6))
+    if(group.position.y<=floor){
+     group.position.y=floor
+     if(impact.bounced){impact.settled=true;break}
+     impact.bounced=true
+     impact.vy=2.6
+     impact.speed*=.4
+    }
+   }
+   const p=pose(impact.s,impact.x)
+   group.position.x=p.x;group.position.z=p.z
+   const spin=T.MathUtils.smoothstep(age,0,.95)
+   const flip=T.MathUtils.smoothstep(age,.34,1.02)
+   group.rotation.set(0,facing,0)
+   group.rotateOnWorldAxis(impact.forward,post.side*spin*Math.PI*2)
+   group.rotateOnWorldAxis(impact.axis,flip*Math.PI*2.5)
+  }
+ }
+
  for(const [start,end,b] of [[0,340,'main'],[340,660,'road'],[340,660,'water'],[660,L,'main']]){
 
  const wet=b==='water'
@@ -309,11 +500,9 @@ export function buildTrack(scene,badgesOnly=false){
  if(wet){
  p.y+=.46;box(p,.5,1.4,.55,0xff5320);p.y+=.3;box(p,.54,.16,.59,0xffedb7)
  }else{
+ if(arrowByStation.has(b+':'+s+':'+k))continue
  p.y+=1;box(p,.33,1.75,.35,0x172132)
- const curve=delta(bearing(s+22,b),bearing(s,b))
- if(Math.abs(curve)>.09&&k*curve<0&&s>30&&Math.abs(s-340)>40){
- p.y+=.84;panel(p,2.6,1.3,arrows[k===1?0:1])
- }else{p.y+=.76;box(p,.39,.26,.41,0xff8a19)}
+ p.y+=.76;box(p,.39,.26,.41,0xff8a19)
  }
  }
  }
@@ -360,10 +549,12 @@ export function buildTrack(scene,badgesOnly=false){
  const mesh=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial({roughness:.7}),solids.length)
  mesh.castShadow=mesh.receiveShadow=true
  solids.forEach(([m,c],i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,new T.Color(c))});scene.add(mesh)
- return (t,c,cars)=>{
+ const update=(t,c,cars)=>{
 
   surf.map.offset.y=t*.012
   showBadges(t,c)
   updateWakes(t,cars)
+  updateArrowPosts(t)
  }
+ return Object.assign(update,{breakArrowPost,resetArrowPosts})
 }

@@ -1,4 +1,5 @@
 export const tune={suspension:2,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:25,base:220,assist:0,sensitivity:1}
+const minDriftCharge=35
 export const badges=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
 export const breakwaterGuardrails=[
  {start:222,end:327,offset:.65,height:2.2},
@@ -11,6 +12,7 @@ export function guardrailHeight(rail,s){
 export const badgePoints=150
 export const checkpointPenalty=100
 export const maxVehicleDamage=15
+export const damageSpeedPenalty=damage=>.05*damage/maxVehicleDamage
 export const raceScore=c=>(c.points||0)-(c.penalty||0)+(c.finish?10000+Math.max(0,60000-Math.round(c.finish*100)):0)
 export function compareResults(a,b){
  if(a.left||b.left)return (b.left||Infinity)-(a.left||Infinity)
@@ -110,7 +112,9 @@ export function ground(s,x){
  const bed=.05-.66*smooth((edge-12)/14)
  const sandbar=fork&&x>right+w?.63*hill(edge,4.5,4.5)*split(s):0
  const height=h+(bed-h)*fall+bump(s,x)+sandbar
- return {height,edge,wet:height<seaLevel,b}
+ const channelBeach=fork&&x>=right-w
+ const beachShelf=edge>0&&height<seaLevel+1.1
+ return {height,edge,wet:height<seaLevel,sand:channelBeach||beachShelf,b}
 }
 export const L=1080, step=1/60, clamp=(v,a,b)=>Math.max(a,Math.min(b,v))
 const lowLanes=[[105,1,2.45],[337,-1,2.7],[516,1,2.3],[761,-1,2.6]]
@@ -155,8 +159,40 @@ export function bearing(distance,b){
  return Math.atan2(q.z-p.z,q.x-p.x)
 }
 export function delta(a,b){return Math.atan2(Math.sin(a-b),Math.cos(a-b))}
+export const breakwaterArrowPosts=[]
+for(const [start,end,branch] of [[0,340,'main'],[340,660,'road'],[660,L,'main']]){
+ for(const side of [-1,1])for(let s=start+12;s<end;s+=24){
+  const curve=delta(bearing(s+22,branch),bearing(s,branch))
+  if(Math.abs(curve)<=.09||side*curve>=0||s<=30||Math.abs(s-340)<=40)continue
+  const lateral=lane(s,branch)+side*(branch==='main'?width(s):7)
+  const point=pose(s,lateral,branch)
+  const rail=side===1&&breakwaterGuardrails.find(r=>s>=r.start&&s<=r.end)
+  const railTop=rail?ground(s,width(s)+rail.offset).height+guardrailHeight(rail,s):point.y
+  const panelHeight=Math.max(1.84,railTop-point.y+.96)
+  breakwaterArrowPosts.push({id:breakwaterArrowPosts.length,s,branch,side,panelHeight,...point})
+ }
+}
+function hitArrowPosts(c,s,oldX,at,x,heading,emit){
+ if(!c.brokenArrowPosts||c.ghost||Math.abs(c.v)<3)return
+ const speed=Math.abs(c.v)
+ const radius=c.type==='bike'?.58:1.10
+ for(const sign of breakwaterArrowPosts){
+  if(Math.abs(at-sign.s)>5||c.brokenArrowPosts.has(sign.id))continue
+  const from=pose(s,oldX),to=pose(at,x)
+  const dx=Math.cos(heading),dz=Math.sin(heading)
+  // Sweep a capsule through the tick, including the vehicle's nose and tail.
+  const ax=from.x-1.05*dx,az=from.z-1.05*dz
+  const ux=to.x+1.42*dx-ax,uz=to.z+1.42*dz-az
+  const t=clamp(((sign.x-ax)*ux+(sign.z-az)*uz)/Math.max(.01,ux*ux+uz*uz),0,1)
+  const aboveBase=from.y+(to.y-from.y)*t+c.air-sign.y
+  if(Math.hypot(sign.x-ax-ux*t,sign.z-az-uz*t)>radius||aboveBase < -1.15||aboveBase>sign.panelHeight+.65)continue
+  c.brokenArrowPosts.add(sign.id)
+  c.v*=.94
+  emit(c,'arrow-post',sign,speed)
+ }
+}
 // Project a straight world-space displacement back onto the curved course grid.
-function manualMove(s,x,heading,distance){
+export function manualMove(s,x,heading,distance){
  const p=pose(s,x),tx=p.x+distance*Math.cos(heading),tz=p.z+distance*Math.sin(heading)
  let ds=0
  for(let j=0;j<3;j++){
@@ -233,10 +269,13 @@ export function raceCourse(enabled){
 export function create(types){
  for(const bones of skeletons)bones.cooldown=0
  for(const h of hazards)h.fall=0
+ const brokenArrowPosts=new Set()
  return Array.from({length:4},(_,id)=>({
+ brokenArrowPosts,
  id,human:id<types.length,type:types[id]||['spindle','bellows','bike','spindle'][id],
  distance:-(id<2?7:1),d:(id%2?1:-1)*3.3,v:0,yaw:0,slide:0,steer:0,
- chain:0,chainTime:0,driftTime:0,driftSide:0,airTurn:0,jumpMeters:0,jumpGain:0,jumpLabel:0,
+ driftCharge:0,airTurn:0,jumpMeters:0,jumpLabel:0,
+ driftHeld:false,jumpBuffer:0,takeoffWindow:0,
  branch:'main',wet:false,flow:1,pulse:0,pressed:false,hit:0,clean:true,
  damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
  }))
@@ -256,50 +295,33 @@ function chargeTurbo(c,amount,emit){
  if(c.turbo>=100){c.ready=true;emit(c,'ready')}
  return c.turbo-before
 }
-function driftBonus(c,side,dt){
- if(c.offRoad||c.hit||c.ghost||c.v<tune.speed){
-  c.chain=c.chainTime=c.driftTime=c.driftSide=0
-  return 1
- }
- if(!c.drifting){
-  c.driftTime=0
-  c.chainTime=Math.max(0,c.chainTime-dt)
-  if(!c.chainTime)c.chain=0
-  return 1
- }
- if(c.driftSide!==side)c.driftTime=0
- c.driftSide=side
- c.driftTime+=dt
- // Qualify once per sustained slide. Ignore brief flickers at the slip threshold.
- if(c.driftTime>=.16){
-  if(c.driftTime-dt<.16&&(!c.chain||c.lastSide!==side||c.chainTime<1.05)){
-   c.chain=Math.min(5,c.chain+1)
-   c.lastSide=side
-  }
-  c.chainTime=1.4
- }
- return 1+.25*Math.max(0,c.chain-1)
-}
 export function tick(cars,inputs,time,emit=()=>{}){
  const dt=step
  if(forest)for(const h of hazards)if(h.fall&&h.fall<3)h.fall+=dt
  if(forest)for(const bones of skeletons)bones.cooldown=Math.max(0,bones.cooldown-dt)
  for(const c of cars){
  const s=wrap(c.distance), lap=c.lap, i=c.human&&!c.finish?inputs[c.id]:ai(c)
- const terrain=ground(s,lane(s,c.branch)+c.d)
+ const oldX=lane(s,c.branch)+c.d
+ const terrain=ground(s,oldX)
  const sled=c.type==='bellows', wet=c.wet=terrain.wet
  const edge=terrain.edge>0
  const bike=c.type==='bike',base=tune.base/3.6*(bike?1.07:sled?.94:1)
  c.dirt=!!terrain.dirt
- let max=(edge?base*(wet?tune.water:.83):wet?base*(forest?(sled?.96:.74):(sled?.87:.69))+(forest?0:c.flow>0?15:-7):base)*(1-.05*c.damage/maxVehicleDamage)
+ const surfaceSpeed=edge?(wet?tune.water:.83):wet?(forest?(sled?.96:.74):(sled?.87:.69)):1
+ const bellowsSurfaceBonus=sled?(wet?.06:c.dirt&&!edge?.05:0):0
+ const current=wet&&!edge&&!forest?(c.flow>0?15:-7):0
+ let max=(base*(surfaceSpeed+bellowsSurfaceBonus)+current)*(1-damageSpeedPenalty(c.damage))
  c.skid=Math.max(0,c.skid-dt)
  c.obstacleSlide=Math.max(0,(c.obstacleSlide||0)-dt)
+ const previousTarget=c.draftTarget
  c.draftTarget=null
- let nearest=27
+ let nearest=Infinity
  if(!c.air&&!c.ghost&&!c.finish&&c.v>10)for(const o of cars){
   if(o===c||o.finish||o.ghost||o.air||o.v<10||o.branch!==c.branch)continue
   const gap=wrap(o.distance-c.distance)
-  if(gap>3&&gap<nearest&&Math.abs(o.d-c.d)<1.55+gap*.045){
+  // A little extra clearance on exit prevents chatter at the edge of a wake.
+  const held=o.id===previousTarget
+  if(gap>3&&gap<nearest&&gap<(held?41:38)&&Math.abs(o.d-c.d)<1.8+gap*.05+(held?.35:0)){
    nearest=gap;c.draftTarget=o.id
   }
  }
@@ -324,6 +346,10 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const lock=player&&!counter?c.steer*(.38+.62*Math.abs(c.steer)):c.steer
  const command=lock*sensitivity
  const handbrake=!!i.drift&&!c.air
+ // Buffer a fresh button edge just before takeoff. Held drifts cannot retrigger.
+ const driftPress=i.drift&&!c.driftHeld
+ c.jumpBuffer=driftPress&&(!c.air||c.takeoffWindow>0) ? .15 : Math.max(0,c.jumpBuffer-dt)
+ c.driftHeld=!!i.drift
  // AI uses its speed target to slow for bends. Hold the signal through short input gaps.
  const brakeSignal=i.drift||(i.brake&&c.v>=0)||(i.slowingForTurn&&!c.air)
  c.brakeLightTime=brakeSignal?.14:Math.max(0,(c.brakeLightTime||0)-dt)
@@ -335,7 +361,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.slideHold=driftAssist?.2:counter||!turn||c.air||c.v<=tune.speed?0:Math.max(0,(c.slideHold||0)-dt)
  const sliding=c.slideHold>0
  const target=i.brake?-6:i.gas?max*i.gas+(c.pulse?8:0):0
- const engine=bike?14:sled?9:c.type==='miata'?12:11
+ const engine=bike?14:sled?10:c.type==='miata'?12:11
  // Rear tires share traction between propulsion and cornering.
  let traction=1
  if(!sled&&!c.air&&(i.gas||i.brake)){
@@ -408,7 +434,9 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.frontAngle=sled?0:Math.atan(command*wheelbase*(bike?2.25:c.type==='miata'?2:1.8)/Math.max(8,Math.abs(c.v)))
  const fanTurn=command*speed*1.15+(leftThrust-rightThrust)*.527*.16
  // A small midair correction changes the nose more than the flight path.
- const airInput=c.air&&player?clamp(c.airTurn+turn*dt*.52,-.31,.31)-c.airTurn:0
+ const airControl=sled?1.5:1
+ const airLimit=.31*airControl
+ const airInput=c.air&&player?clamp(c.airTurn+turn*dt*.52*airControl,-airLimit,airLimit)-c.airTurn:0
  c.airTurn+=airInput
  const wheelTurn=sled?fanTurn:c.v*Math.tan(c.frontAngle)/wheelbase
  // Rotate the tail on entry, then ease steering as slip builds to avoid a spin.
@@ -434,9 +462,12 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.drifting=!c.air&&!c.obstacleSlide&&c.v>tune.speed&&excess>0
  // Excess lateral speed drives the strength of the wake, smoke and tire sound.
  c.drift=c.drifting?clamp(Math.sin(excess)*c.v/9,0,1):0
- const side=Math.sign(assisted?delta(c.yaw,Math.atan2(c.slide,forward)):delta(a+c.yaw,c.travelHeading))
- const multiplier=driftBonus(c,side,dt)
- if(!c.pulse)chargeTurbo(c,dt*((c.drafting?27:0)+(c.drifting?tune.charge*clamp(slip*4,.6,2)*multiplier:0)),emit)
+ if(!c.pulse&&c.drafting)chargeTurbo(c,dt*.75*27,emit)
+ if(c.drifting&&!c.pulse&&!c.ready&&!c.offRoad&&!c.hit&&!c.ghost&&!c.finish){
+  const before=c.driftCharge
+  c.driftCharge+=dt*.5625*tune.charge*clamp(slip*4,.6,2)
+  if(before<minDriftCharge&&c.driftCharge>=minDriftCharge)emit(c,'drift-qualified')
+ }
  const p=pose(s,lane(s,c.branch),c.branch),q=pose(s+1,lane(s+1,c.branch),c.branch)
  const metric=clamp(Math.hypot(q.x-p.x,q.z-p.z),.65,1.55)
  const move=assisted?null:manualMove(s,lane(s,c.branch)+c.d,c.travelHeading,dt*c.v)
@@ -498,6 +529,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
    }
   }
  }
+ if(!forest&&!c.finish)hitArrowPosts(c,s,oldX,at,x,a+c.yaw,emit)
  if(forest&&!c.ghost&&!c.finish){
   forestContact(c,assisted,emit)
   at=wrap(c.distance);g=ground(at,c.d)
@@ -529,21 +561,29 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const dropOff=!forest&&!sled&&contact.edge>0&&rise<c.vy-.85
  c.jumpLabel=Math.max(0,c.jumpLabel-dt)
  if(c.air&&c.ghost<=.73){
-  const previous=c.jumpMeters
   c.jumpMeters+=Math.abs(c.v)*dt
-  // Pay during flight, including boosted launches. Cap a single jump at 40 points.
-  const reward=m=>clamp((m-12)*1.5,0,40)
-  c.jumpGain+=chargeTurbo(c,reward(c.jumpMeters)-reward(previous),emit)
   if(c.jumpMeters>12)c.jumpLabel=1
  }
  c.impact=Math.max(0,c.impact-4*dt)
  if(c.ghost>.73){
-  c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=c.chain=c.chainTime=0;c.drift=0
+  c.takeoffWindow=c.jumpBuffer=0
+  c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=0;c.drift=0
  }else if(height>floor&&(c.air>0||dropOff||c.vy>1.4&&(!forest||height-floor>.006))){
-  if(!c.air)c.airTurn=c.jumpMeters=c.jumpGain=c.jumpLabel=0
+  if(!c.air){
+   c.airTurn=c.jumpMeters=c.jumpLabel=0
+   c.takeoffWindow=.18
+  }
   c.air=height-floor;c.vy-=tune.gravity*dt
+  // Ignore tiny contact gaps. Consume the window even if the bar is full.
+  if(c.takeoffWindow>0&&c.jumpBuffer>0&&c.air>.08&&!c.ghost&&!c.finish){
+   c.takeoffWindow=c.jumpBuffer=0
+   if(chargeTurbo(c,25,emit)>0)emit(c,'jump-turbo')
+  }
+  c.takeoffWindow=Math.max(0,c.takeoffWindow-dt)
   c.drift=0;c.drifting=false
  }else{
+  if(c.air)c.jumpBuffer=0
+  c.takeoffWindow=0
   if(c.air>0&&rise-c.vy>3){
    c.impact=clamp((rise-c.vy)/10,0,1)
    const dust=!g.wet&&c.jumpMeters>=6?c.impact:0
@@ -557,7 +597,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
   c.d=0;c.slide=c.yaw=0;c.travelHeading=undefined
   c.v=Math.max(0,c.v*.43);c.ghost=.75;c.pulse=0
   c.offRoad=false;c.drifting=false;c.cam=undefined
-  c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=c.chain=c.chainTime=0
+  c.air=c.vy=c.impact=c.airTurn=c.jumpLabel=0
   emit(c,'reset')
  }
  if(c.distance>=lap*L){
@@ -595,7 +635,20 @@ export function tick(cars,inputs,time,emit=()=>{}){
   }
  }
  }
+ for(const c of cars){
+  if(c.offRoad||c.hit||c.ghost||c.finish)c.driftCharge=0
+  if(!c.drifting&&c.driftCharge>0){
+   const amount=c.driftCharge
+   c.driftCharge=0
+   if(amount<minDriftCharge)continue
+   const gained=chargeTurbo(c,amount,emit)
+   if(gained>0)emit(c,'drift-turbo',undefined,gained)
+  }
+ }
  ;[...cars].sort((a,b)=>a.finish||b.finish?compareResults(a,b):b.distance-a.distance).forEach((c,j)=>c.place=j+1)
 }
 
 
+export function slipstreamCharging(c){
+ return c.drafting&&c.turbo<100&&!c.pulse&&!c.ghost&&!c.air&&!c.finish
+}

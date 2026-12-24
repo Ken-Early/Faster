@@ -11,6 +11,15 @@ importers:
       openskill:
         specifier: ^5.0.1
         version: 5.0.1(supports-color@10.2.2)
+      quarks.core:
+        specifier: 0.16.0
+        version: 0.16.0
+      three:
+        specifier: 0.170.0
+        version: 0.170.0
+      three.quarks:
+        specifier: 0.16.0
+        version: 0.16.0(three@0.170.0)
       ws:
         specifier: ^8.23.4
         version: 8.23.4
@@ -1368,6 +1377,9 @@ packages:
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
 
+  quarks.core@0.16.0:
+    resolution: {integrity: sha512-F46WeRCmv+HJaFvSOurfTbnR9Ri9SbqyiWKFVplmVmMU+2njI9YZ6oKkflZfwWAFTbHbbReL6LSXj248oNFC7w==}
+
   ramda@0.32.0:
     resolution: {integrity: sha512-GQWAHhxhxWBWA8oIBr1XahFVjQ9Fic6MK9ikijfd4TZHfE2+urfk+irVlR5VOn48uwMgM+loRRBJd6Yjsbc0zQ==}
 
@@ -1401,6 +1413,14 @@ packages:
   supports-preserve-symlinks-flag@1.0.0:
     resolution: {integrity: sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==}
     engines: {node: '>= 0.4'}
+
+  three.quarks@0.16.0:
+    resolution: {integrity: sha512-j9hDNjTUurbrZltd/XXAw+6SEyQl2uYmNfhRnFkUXEGcqMJoJAfJSDKzIW1GrLljUkAzYK9MIBn53RSyaW1XWQ==}
+    peerDependencies:
+      three: '>=0.165.0'
+
+  three@0.170.0:
+    resolution: {integrity: sha512-FQK+LEpYc0fBD+J8g6oSEyyNzjp+Q7Ks1C568WWaoMRLW+TkNNWmenWeGgJjV105Gd+p/2ql1ZcjYvNiPZBhuQ==}
 
   tr46@0.0.3:
     resolution: {integrity: sha512-N3WMsuqV66lT30CrXNbEjx4GEwlow3v6rr4mCcv6prnfwhS01rkgyFdjPNBYd9br7LpXV1+Emh01fHnq2Gdgrw==}
@@ -2823,6 +2843,8 @@ snapshots:
 
   pathe@2.0.3: {}
 
+  quarks.core@0.16.0: {}
+
   ramda@0.32.0: {}
 
   resolve@1.22.14:
@@ -2872,6 +2894,13 @@ snapshots:
   supports-color@10.2.2: {}
 
   supports-preserve-symlinks-flag@1.0.0: {}
+
+  three.quarks@0.16.0(three@0.170.0):
+    dependencies:
+      quarks.core: 0.16.0
+      three: 0.170.0
+
+  three@0.170.0: {}
 
   tr46@0.0.3: {}
 

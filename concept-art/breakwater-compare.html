@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Faster | Breakwater comparison</title>
+<style>
+body{margin:2vw auto;width:min(96vw,1440px);background:#0c101d;color:ivory;font:16px system-ui}
+nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+strong{font:italic 900 24px system-ui;margin-right:auto;color:#f7fc22}
+button,b{border:0;background:#222e42;color:ivory;font:bold 15px system-ui;padding:8px 14px}
+button{cursor:pointer}button[aria-pressed=true]{color:#0c101d;background:#f7fc22}
+main{position:relative;aspect-ratio:16/9;--cut:50%;overflow:hidden}
+img{width:100%;display:block}main img{position:absolute;inset:0}
+#old{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+main:after{content:"";position:absolute;left:var(--cut);height:100%;border-left:2px solid #f7fc22;pointer-events:none}
+input{width:100%;margin:18px 0;accent-color:#f7fc22;cursor:ew-resize}
+b{position:absolute;bottom:8px;left:8px}b+b{left:auto;right:8px}
+summary{cursor:pointer;padding:12px 0}
+</style>
+<nav><strong>FASTER / BREAKWATER</strong><button onclick="viewScene('canal',this)">Water channel</button><button onclick="viewScene('start',this)">Dock</button></nav>
+<main><img id="updated" alt="After"><img id="old" alt="Before"><b>Before</b><b>After</b></main>
+<input type="range" aria-label="Before and after divider" oninput="document.querySelector('main').style.setProperty('--cut',this.value+'%')">
+<details open><summary>Screen-printed Channel · reference paintover</summary><img src="original-visualizations/paintover-screenprint-channel.png" alt="Reference paintover"></details>
+<script>
+function viewScene(name,button){
+ document.querySelector('#old').src='before-'+name+'.png'
+ document.querySelector('#updated').src='after-'+name+'.png'
+ for(const el of document.querySelectorAll('button'))el.setAttribute('aria-pressed',el===button)
+}
+document.querySelector('button').click()
+</script>

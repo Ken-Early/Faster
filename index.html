@@ -23,7 +23,8 @@ button.active,.start{background:var(--acid);color:var(--ink);border-color:#c6981
 .start{font-size:2em;display:flex;justify-content:space-between;width:100%;margin:.65em 0 .45em}
 small{font:600 .52em Arial;align-self:center;letter-spacing:.04em}
 #sound{position:absolute;right:2vw;top:3vh;font-size:17px;z-index:4}
-body.playing #sound{display:none}
+#music{position:absolute;right:2vw;top:calc(3vh + 42px);font-size:17px;z-index:4}
+body.playing #sound,body.playing #music{display:none}
 .overlay{display:grid;place-items:center;background:#0a0e1bc9;text-align:center}
 .overlay section{width:min(90vw,490px)}
 .hud{position:absolute;inset:0;font:clamp(22px,4.5vh,64px)/1 Race;pointer-events:none}
@@ -36,20 +37,25 @@ body.playing #sound{display:none}
 .rank{left:2%;top:5%}.lap{right:2%;top:5%}.speed{left:2%;bottom:5%}.power{right:2%;bottom:5%;color:var(--acid)}
 b{font:1.45em/1 Race;color:var(--acid)}
 .meter[data-bonus]:not([data-bonus=""])::before{content:attr(data-bonus);position:absolute;bottom:15px;left:50%;transform:translateX(-50%) rotate(-2deg);white-space:nowrap;font-size:.68em;color:var(--acid);background:var(--ink);padding:.18em .52em;box-shadow:3px 3px #ff4929}
-.meter i{position:absolute;inset:auto 0 0;height:0;background:var(--acid);transition:height .08s linear}
+.meter i{position:absolute;inset:auto 0 0;height:0;background:var(--acid);transition:height .08s linear,background-color .32s,box-shadow .32s}
 .notice{position:absolute;top:7%;left:50%;transform:translateX(-50%) skew(-6deg);color:var(--acid);background:var(--ink);font-size:.72em;padding:.3em .8em;text-align:center;white-space:nowrap}
 .streaks{position:absolute;inset:0;width:100%;height:100%;opacity:0;pointer-events:none;z-index:-1}.notice:empty{display:none}
 #count{position:absolute;top:39%;width:100%;text-align:center;font:21vh/.9 Race;color:var(--acid);text-shadow:5px 7px var(--ink);pointer-events:none}
 #scores{text-align:left;margin:1em 0}#scores p{display:flex;justify-content:space-between;border-bottom:1px solid #fff5;padding:.25em;font:1.45em Race}#scores .you{color:var(--acid)}
 @media(max-height:550px){section{font-size:11px}h1{font-size:14vh}.info{line-height:1.15}.start{margin:.3em 0}}
 
-#tweak{position:absolute;right:2vw;top:calc(3vh + 45px);font-size:17px}
+#tweak{position:absolute;right:2vw;top:calc(3vh + 86px);font-size:17px}
 .playing #tweak{display:none}
 #debug{position:absolute;right:2vw;top:3vh;z-index:8;background:#121623f5;border-left:5px solid var(--acid);padding:20px;width:min(320px,95vw);max-height:93vh;overflow:auto}
 .setting{display:flex;align-items:center;gap:14px}.setting button{width:74px;color:var(--acid)}#debug label{flex:1;display:block;margin:9px 0;font-weight:bold;font-size:14px}
 #debug output,#closeTune{float:right;color:var(--acid)}
 #debug input{display:block;width:100%;accent-color:var(--acid)}
 #debug button{font-size:17px}
+#debug{width:min(420px,96vw)}
+#tuneTabs{display:flex;gap:4px;margin:20px 0 10px;clear:both}
+#tuneTabs button{flex:1;padding:8px 2px;background:#283146;color:#fff7dc}
+#tuneTabs button[aria-selected=true]{background:var(--acid);color:var(--ink)}
+#defaults{margin-top:12px}
 #spindle,#bellows,#bike,#miata{padding-inline:.12em;min-width:0;font-size:min(1.32em,2.65vw)}
 #miata:not(.active){color:#ffadd8}
 #menu h1{pointer-events:none}
@@ -92,6 +98,12 @@ button:disabled{opacity:.65;cursor:default}
 .meter span.charged{background:var(--acid)}
 .meter em{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%);width:2vh;height:3vh;background:var(--acid);clip-path:polygon(45% 0,100% 0,58% 39%,92% 39%,8% 100%,36% 54%,0 54%)}
 .meter[data-drafting="true"] i{background:#81f4ff;box-shadow:0 0 10px #43def7}
+.meter[data-ready="true"] i{animation:turbo-meter-pulse 1.8s ease-in-out infinite}
+@keyframes turbo-meter-pulse{
+ 0%,100%{background:var(--acid);box-shadow:0 0 4px #ffd95a55}
+ 50%{background:#81f4ff;box-shadow:0 0 9px #43def799}
+}
+@media(prefers-reduced-motion:reduce){.meter[data-ready="true"] i{animation:none;background:#81f4ff;box-shadow:0 0 6px #43def777}}
 .meter[data-bonus]:not([data-bonus=""])::before{left:50%;top:calc(100% + 3em);bottom:auto;font-size:.44em;white-space:nowrap}
 
 .view{isolation:isolate}
@@ -100,7 +112,7 @@ button:disabled{opacity:.65;cursor:default}
 .slipstream strong{display:block;text-transform:uppercase;text-shadow:2px 2px #174e68}
 .slipstream span{display:block;margin-top:.22em;font-size:.45em;letter-spacing:.12em;text-transform:uppercase;color:#fff7dc}
 .slipstream:not([hidden]){animation:slipstream-arrival .28s cubic-bezier(.16,1.65,.45,1)}
-@keyframes slipstream-arrival{from{opacity:0;transform:translate(-68%,-50%) rotate(-9deg) scale(.75)}}
+@keyframes slipstream-arrival{from{transform:translate(-60%,-50%) rotate(-6deg) scale(.9)}}
 .reset-toast{position:absolute;top:22%;left:50%;transform:translateX(-50%) rotate(-5deg);padding:.22em .55em;background:var(--ink);color:var(--acid);font-size:.68em;opacity:0}
 #scores .finish-row{display:grid;grid-template-columns:minmax(0,1fr) 4.5em 4em;gap:.55em}
 #scores .finish-row span:first-child{overflow-wrap:anywhere}
@@ -109,7 +121,14 @@ button:disabled{opacity:.65;cursor:default}
 .checkpoint-alert{position:absolute;top:12%;left:50%;width:max-content;max-width:88%;transform:translateX(-50%) rotate(-2deg);text-align:center;background:#20101c;color:#fff7dc;border-left:5px solid #ff6138;padding:.35em .7em;font-size:.7em;box-shadow:4px 4px #0a0711}
 .checkpoint-alert span{display:block;color:#ffab86;font:.65em Arial,sans-serif;margin-top:.3em}
 .checkpoint-alert:not([hidden]){animation:checkpoint-arrival .22s ease-out}
+.damage-alert{position:absolute;right:4%;top:24%;padding:.30em .65em;background:#21141e;color:#fff2db;border-left:4px solid #ff6138;font-size:.67em;text-align:center;transform:rotate(-2deg);box-shadow:4px 4px #0a0711}
+.damage-alert span{display:block;color:#ffbc99;font:.69em Arial,sans-serif;margin-top:.25em}
 @keyframes checkpoint-arrival{from{opacity:0;transform:translate(-50%,-.6em) rotate(-5deg)}}
+
+.jump-turbo{position:absolute;left:77%;top:60%;pointer-events:none;color:#fffbd1;font-size:min(1.16em,3vw);text-transform:uppercase;text-shadow:2px 3px #082338,0 0 12px #49edff;background:#09162b;padding:.08em .5em;box-shadow:0 4px #58edff;animation:jump-rise 1s ease-out forwards}
+.jump-turbo::before{content:'⚡';color:#ffec38;margin-right:.18em}
+.jump-turbo::after{content:'';position:absolute;top:110%;left:10%;width:80%;height:1.3em;background:linear-gradient(#9cffff,transparent);clip-path:polygon(0 0,5% 0,2% 80%,7% 0,32% 0,35% 100%,38% 0,85% 0,87% 65%,90% 0)}
+@keyframes jump-rise{0%{opacity:0;transform:translateY(0) scale(.6)}18%{opacity:1;transform:translateY(-6vh) rotate(-7deg) scale(1.18)}65%{opacity:1}100%{opacity:0;transform:translateY(-22vh) rotate(-5deg) scale(.9)}}
 </style>
 <canvas id="game"></canvas>
 <div id="padHelp" hidden style="position:fixed;bottom:0;right:0;z-index:9;background:#121623;color:white;padding:4px 10px;pointer-events:none;font:bold 14px Arial"></div>
@@ -136,8 +155,9 @@ button:disabled{opacity:.65;cursor:default}
 <button id="exit">Back to dock</button>
 </section></div>
 <button id="sound">Sound on &nbsp; [M]</button>
+<button id="music">Music on [N]</button>
 <button id="tweak">Debug [F2]</button>
 <aside id="debug" hidden><button id="closeTune">Close</button><div class="tag">Tuning</div><button id="defaults">Reset defaults</button></aside>
-<script type="importmap">{"imports":{"three":"./vendor/build/three.module.min.js","cannon-es":"./vendor/cannon-es.js","three/addons/":"./vendor/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three.quarks":"./node_modules/three.quarks/dist/three.quarks.esm.js","quarks.core":"./node_modules/quarks.core/dist/quarks.core.esm.js","three":"./vendor/build/three.module.min.js","cannon-es":"./vendor/cannon-es.js","three/addons/":"./vendor/examples/jsm/"}}</script>
 <script type="module" src="./game.js"></script>
 </html>
