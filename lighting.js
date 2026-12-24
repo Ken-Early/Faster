@@ -168,6 +168,9 @@ export function graphics(renderer,scene,camera,sun){
    }
    rgb*=exposure;
    rgb=rgb*(1.+rgb*.18)/(1.+rgb*.75);
+   // Roll off bright daylight colors together so individual channels retain hue.
+   float peak=max(rgb.r,max(rgb.g,rgb.b));
+   rgb/=1.+(1.-night)*max(0.,peak-.62)*.31;
    rgb=mix(vec3(dot(rgb,vec3(.21,.72,.07))),rgb,1.11+.09*min(ink,1.));
    rgb*=1.-.32*dot(v-.5,v-.5);
    if(lut>0.){

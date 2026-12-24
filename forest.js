@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
-import {hazards,pose,L,clamp,bearing,delta,shortcuts,trailAt,skeletons} from './sim.js'
+import {hazards,pose,L,clamp,bearing,delta,shortcuts,trailAt,skeletons,creekLevel} from './sim.js'
 
 const pi=Math.PI,up=new T.Vector3(0,1,0)
 const vec=(...a)=>new T.Vector3(...a)
@@ -92,7 +92,7 @@ export function buildForest(scene){
   for(let s=from;s<=to;s++){
    for(let j=0;j<=n;j++){
     const f=j/n,d=left+(right-left)*f+(path?path.center(s):0),p=pose(s,d)
-    points.push(p.x,river?.015:p.y+(path?.055:0),p.z)
+    points.push(p.x,river?creekLevel:p.y+(path?.055:0),p.z)
     uv.push(f*(right-left)/16,s/16)
     const shade=river?1:(.86+.11*Math.cos(s*.72+d*.5))*(s>451&&s<509?.56:1)
     colors.push(shade,shade,shade)

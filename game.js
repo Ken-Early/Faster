@@ -57,8 +57,8 @@ function chooseCourse(useForest){
   skyLight.color.setHex(0x879ad9);skyLight.groundColor.setHex(0x423055);skyLight.intensity=.48
  }else{
   sun.position.set(-95,138,208)
-  sun.color.setHex(0xffedca);sun.intensity=4.2
-  skyLight.color.setHex(0xfffaff);skyLight.groundColor.setHex(0xb2aac3);skyLight.intensity=.82
+  sun.color.setHex(0xffedca);sun.intensity=3.65
+  skyLight.color.setHex(0xf2f6ff);skyLight.groundColor.setHex(0x9895b1);skyLight.intensity=.65
  }
  lighting.course(forest)
  $('pines').classList.toggle('active',courseChosen&&forest)

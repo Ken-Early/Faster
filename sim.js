@@ -85,6 +85,10 @@ export function bump(s,x){
  return h*smooth(pavement/1.5)
 }
 export const seaLevel=.41
+export const creekLevel=.015
+export function rideSurface(terrain,hover){
+ return hover&&terrain.wet?Math.max(terrain.height,forest?creekLevel:seaLevel):terrain.height
+}
 export function ground(s,x){
  s=wrap(s)
  if(forest){
@@ -330,6 +334,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const oldX=lane(s,c.branch)+c.d
  const terrain=ground(s,oldX)
  const sled=c.type==='bellows', wet=c.wet=terrain.wet
+ const startFloor=rideSurface(terrain,sled)
  const edge=terrain.edge>0
  const bike=c.type==='bike',base=tune.base/3.6*(bike?1.04:sled?.94:1)
  c.dirt=!!terrain.dirt
@@ -342,8 +347,8 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const previousTarget=c.draftTarget
  c.draftTarget=null
  let nearest=Infinity
- if(!c.air&&!c.ghost&&!c.finish&&c.v>10)for(const o of cars){
-  if(o===c||o.finish||o.ghost||o.air||o.v<10||o.branch!==c.branch)continue
+ if(!c.ghost&&!c.finish&&c.v>10)for(const o of cars){
+  if(o===c||o.finish||o.ghost||o.v<10||o.branch!==c.branch)continue
   const gap=wrap(o.distance-c.distance)
   // A little extra clearance on exit prevents chatter at the edge of a wake.
   const held=o.id===previousTarget
@@ -422,9 +427,9 @@ export function tick(cars,inputs,time,emit=()=>{}){
   const x=lane(s,c.branch)+c.d
   const before=assisted?pose(s-1,lane(s-1,c.branch)+c.d):manualMove(s,x,heading,-1)
   const after=assisted?pose(s+1,lane(s+1,c.branch)+c.d):manualMove(s,x,heading,1)
-  if(!assisted){
-   before.y=ground(s+before.ds,before.x).height
-   after.y=ground(s+after.ds,after.x).height
+  if(!assisted||sled){
+   before.y=rideSurface(ground(assisted?s-1:s+before.ds,assisted?lane(s-1,c.branch)+c.d:before.x),sled)
+   after.y=rideSurface(ground(assisted?s+1:s+after.ds,assisted?lane(s+1,c.branch)+c.d:after.x),sled)
   }
   const horizontal=assisted?Math.hypot(after.x-before.x,after.z-before.z):1
   const grade=Math.atan2(after.y-before.y,2*horizontal)
@@ -490,7 +495,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  // Excess lateral speed drives the strength of the wake, smoke and tire sound.
  c.drift=c.drifting?clamp(Math.sin(excess)*c.v/9,0,1):0
  if(!c.pulse&&c.drafting)chargeTurbo(c,dt*.75*27,emit)
- if(c.drifting&&!c.pulse&&!c.ready&&!c.hit&&!c.ghost&&!c.finish){
+ if(c.drifting&&!c.pulse&&!c.ready&&!c.ghost&&!c.finish){
   const before=c.driftCharge
   c.driftCharge+=dt*.5625*tune.charge*clamp(slip*4,.6,2)
   if(before<minDriftCharge&&c.driftCharge>=minDriftCharge)emit(c,'drift-qualified')
@@ -543,7 +548,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
   const clearance=bike?.65:1.15
   const limit=railX-clearance
   // Catch cars overlapping the road-facing side, including low jumps.
-  if(x>limit&&x<railX+clearance&&terrain.height+c.air<ground(at,railX).height+guardrailHeight(guardrail,at)){
+  if(x>limit&&x<railX+clearance&&startFloor+c.air<ground(at,railX).height+guardrailHeight(guardrail,at)){
    c.d=x=limit
    g=ground(at,x)
    c.slide=Math.min(0,c.slide)
@@ -584,9 +589,9 @@ export function tick(cars,inputs,time,emit=()=>{}){
   c.d=0;c.slide=c.yaw=0;c.travelHeading=undefined;c.v=Math.max(0,c.v*.43);c.ghost=.75;c.pulse=0;c.offRoad=false;c.drifting=false;c.cam=undefined;emit(c,'reset')
  }
  // Keep upward velocity when the ground rolls away under the chassis.
- const contact=ground(at,lane(at,c.branch)+c.d),floor=contact.height
- const rise=(floor-terrain.height)/dt
- const height=terrain.height+c.air+c.vy*dt-.5*tune.gravity*dt*dt
+ const contact=ground(at,lane(at,c.branch)+c.d),floor=rideSurface(contact,sled)
+ const rise=(floor-startFloor)/dt
+ const height=startFloor+c.air+c.vy*dt-.5*tune.gravity*dt*dt
  const dropOff=!forest&&!sled&&contact.edge>0&&rise<c.vy-.85
  c.jumpLabel=Math.max(0,c.jumpLabel-dt)
  if(c.air&&c.ghost<=.73){
@@ -669,11 +674,13 @@ export function tick(cars,inputs,time,emit=()=>{}){
  }
  for(const c of cars){
   c.offRoadTicks=c.offRoad&&!c.finish?c.offRoadTicks+1:0
-  if(c.hit||c.ghost||c.finish)c.driftCharge=0
-  if(!c.drifting&&c.driftCharge>0){
+  if((c.hit&&c.obstacleSlide)||c.ghost||c.finish)c.driftCharge=0
+  if(c.driftCharge>0){
    const amount=pendingDriftTurbo(c)
-   c.driftCharge=0
-   if(chargeTurbo(c,amount,emit)>0)emit(c,'drift-turbo',undefined,c.turbo)
+   if(!c.drifting||amount>=100-c.turbo){
+    c.driftCharge=0
+    if(chargeTurbo(c,amount,emit)>0)emit(c,'drift-turbo',undefined,c.turbo)
+   }
   }
  }
  ;[...cars].sort((a,b)=>a.finish||b.finish?compareResults(a,b):b.distance-a.distance).forEach((c,j)=>c.place=j+1)
@@ -681,5 +688,5 @@ export function tick(cars,inputs,time,emit=()=>{}){
 
 
 export function slipstreamCharging(c){
- return c.drafting&&c.turbo<100&&!c.pulse&&!c.ghost&&!c.air&&!c.finish
+ return c.drafting&&c.turbo<100&&!c.pulse&&!c.ghost&&!c.finish
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {create,tick,step,ai,L,tune,bearing,delta,pose,badgePoints,checkpointPenalty,maxVehicleDamage,pendingDriftTurbo} from './sim.js'
+import {create,tick,step,ai,L,tune,bearing,delta,pose,badgePoints,checkpointPenalty,maxVehicleDamage,pendingDriftTurbo,slipstreamCharging} from './sim.js'
 test('three laps in both seats with no duplicated split or finish',t=>{
  // The AI supplies steering relative to the course.
  const saved=tune.assist
@@ -32,7 +32,7 @@ test('branch handling and optional open-course recovery',()=>{
   assert.ok(c.ghost>0&&c.distance>=before&&Math.abs(c.d)<1&&c.v>=0)
  }
 })
-test('drifting earns turbo, ready cue fires once, turbo boosts, reverse does not finish',()=>{
+test('a drift that fills the meter unlocks boost immediately, and reverse does not finish',()=>{
  const c=create(['bellows'])[0]
  Object.assign(c,{distance:40,v:25,turbo:99.9,driftCharge:34.9})
  c.travelHeading=bearing(c.distance,c.branch)-.5
@@ -46,21 +46,17 @@ test('drifting earns turbo, ready cue fires once, turbo boosts, reverse does not
  }
  assert.equal(pendingDriftTurbo(c),0)
  tick([c],[{gas:1}],step,emit)
+ assert.equal(c.drifting,true)
  assert.equal(qualifications,1)
- assert.equal(c.turbo,99.9)
- assert.equal(pendingDriftTurbo(c),100-c.turbo)
- assert.equal(c.ready,false)
- c.travelHeading=undefined
- c.yaw=0
- c.slide=0
- tick([c],[{gas:1}],2*step,emit)
- tick([c],[{gas:1}],3*step,emit)
+ assert.equal(c.turbo,100)
  assert.equal(c.ready,true);assert.equal(cues,1)
- assert.equal(qualifications,1)
  assert.equal(pendingDriftTurbo(c),0)
  assert.deepEqual(payoutLevels,[100])
- tick([c],[{gas:1,boost:true}],30)
+ tick([c],[{gas:1,boost:true}],2*step,emit)
+ assert.equal(c.drifting,true)
  assert.equal(c.ready,false);assert.ok(c.pulse>0);assert.equal(c.turbo,0)
+ assert.equal(cues,1)
+ assert.deepEqual(payoutLevels,[100])
  c.distance=2*L+.01;c.v=-5;c.lap=3;c.finish=0
  tick([c],[{brake:1}],2)
  assert.equal(c.finish,0)
@@ -144,6 +140,17 @@ test('draft charges turbo only when lined up behind another racer',()=>{
  tick(pair,[{gas:1},{gas:1}],2*step)
  assert.equal(pair[0].drafting,false)
 })
+test('slipstream charges when the follower, leader, or both are airborne',()=>{
+ for(const [followerAir,leaderAir] of [[1,0],[0,1],[1,1]]){
+  const [follower,leader]=create(['spindle','bike'])
+  Object.assign(follower,{distance:10,v:23,d:0,air:followerAir})
+  Object.assign(leader,{distance:24,v:23,d:0,air:leaderAir})
+  tick([follower,leader],[{gas:1},{gas:1}],step)
+  assert.equal(follower.draftTarget,leader.id)
+  assert.ok(follower.turbo>0)
+  assert.ok(slipstreamCharging(follower))
+ }
+})
 test('drafting has separate entry and exit limits',()=>{
  const pair=create(['spindle','bike']).slice(0,2)
  function check(gap,offset=0){
@@ -165,6 +172,18 @@ test('a rear impact damages both and throws the lighter bike harder',()=>{
  tick(pair,[{gas:1},{gas:1}],step)
  assert.ok(pair.every(c=>c.damage>0&&c.skid>0))
  assert.ok(Math.abs(pair[1].slide)>Math.abs(pair[0].slide))
+})
+test('opponent impacts preserve drift charge and let the same drift keep charging',()=>{
+ const [c,rival]=create(['spindle','spindle'])
+ Object.assign(c,{distance:12,d:0,v:28,travelHeading:bearing(12,'main')-.5,driftCharge:35})
+ Object.assign(rival,{distance:15,d:0,v:12})
+ tick([c,rival],[{gas:1},{gas:1}],step)
+ assert.ok(c.hit>0&&c.damage>0&&c.drifting)
+ assert.ok(c.driftCharge>35)
+ const pending=c.driftCharge
+ tick([c],[{gas:1}],2*step)
+ assert.ok(c.hit>0&&c.drifting)
+ assert.ok(c.driftCharge>pending)
 })
 test('reaching full damage cuts grip for three seconds without retriggering at full damage',()=>{
  const [c,rival]=create(['spindle','spindle'])

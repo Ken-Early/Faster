@@ -19,7 +19,7 @@ const sides = [-1,1];
 const angles = (n,fn) => { for(let i=0;i<n;i++) fn(i*2*pi/n,i); };
 
 // Bake small painted parts together. Keep a separate batch only for each moving assembly.
-function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,roadster=false) {
+function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,roadster=false,hoverPaint=null) {
   const treadBlur={value:0}
   let coverUV=null
   const finishData=[],p=[], n=[], c=[], indices=[], outlines=[];
@@ -34,6 +34,10 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
       e.dispose();
     }
     const col=new THREE.Color(tint), start=p.length/3;
+    if(hoverPaint!==null&&finishMask===0){
+      if(tint===hoverPaint||tint===red)finishMask=-6
+      else if(tint===rubber)finishMask=-7
+    }
     if(roadster&&finishMask===0)finishMask=[ink,carbon].includes(tint)?-1:tint===steel?-5:-2
     if((matteFrame&&tint===ink)||tint===podBand)finishMask=-1;
     p.push(...g.attributes.position.array);
@@ -223,7 +227,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
              nightEdge=vec3(0.);
            }
            // Candy enamel with cool shadows and a thin reflection on the fenders.
-           if(finishInfo.w< -1.5){
+           if(finishInfo.w< -1.5&&finishInfo.w> -5.5){
              vec3 N=normalize(panelNormal);
              float sun=N.y-.43*N.x+.20*N.z;
              vec3 reflected=outgoingLight/(1.+outgoingLight);
@@ -237,6 +241,18 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,r
              }
              if(finishInfo.w< -4.5)sunlight=reflected*.66+vec3(.09,.12,.17)*skyBand+vec3(.89,.78,.58)*sunStreak;
              nightEdge*=.35;
+           }
+           if(finishInfo.w< -5.5){
+             vec3 reflected=outgoingLight/(1.+outgoingLight);
+             float upper=smoothstep(.0,.78,normalize(panelNormal).y);
+             if(finishInfo.w> -6.5){
+               sunlight=diffuseColor.rgb*mix(.24,1.08,smoothstep(.27,.68,upper))+reflected*.12
+                 +vec3(1.,.82,.54)*(.14*edgeLight+.09*sunStreak);
+             }else{
+               sunlight=diffuseColor.rgb*mix(.28,1.25,smoothstep(.3,.72,upper))+reflected*.10
+                 +vec3(.022,.031,.048)*upper;
+             }
+             nightEdge*=.2;
            }
            outgoingLight=mix(outgoingLight+nightEdge,sunlight,daylight);
            #include <opaque_fragment>
@@ -957,8 +973,8 @@ function miata(root,body,lights,paint){
 }
 
 // Route each decorative assembly into its own batch while building the frame.
-function bodywork(matteFrame,roadster){
- const core=parts(false,0,0,matteFrame,roadster),panels=Array.from({length:6},()=>parts(false,0,0,false,roadster))
+function bodywork(matteFrame,roadster,hoverPaint){
+ const core=parts(false,0,0,matteFrame,roadster,hoverPaint),panels=Array.from({length:6},()=>parts(false,0,0,false,roadster,hoverPaint))
  let dest=core
  const api={section:i=>dest=panels[i]||core}
  for(const key of Object.keys(core))api[key]=(...args)=>dest[key](...args)
@@ -1154,8 +1170,8 @@ function setupVehicleDetail(root){
 export function makeVehicle(type,color) {
   const hover=type==='bellows', root=new THREE.Group(), chassis=new THREE.Group();
   root.add(chassis);
-  const body=bodywork(type==='spindle',type==='miata'),lights=parts(),spin=[];
   const paint=color??(hover?0xd4ed17:0xff6308);
+  const body=bodywork(type==='spindle',type==='miata',hover?paint:null),lights=parts(),spin=[];
   root.userData.paint=paint;
   const animate=({bellows,bike,miata,spindle}[type])(chassis,body,lights,paint,spin);
   body.section(-1);body.finish(chassis);root.userData.panels=body.mount(chassis);

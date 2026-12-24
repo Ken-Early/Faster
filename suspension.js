@@ -1,5 +1,5 @@
 import * as C from 'cannon-es'
-import {tune,ground,lane,wrap,clamp,pose,bearing,forest,L} from './sim.js'
+import {tune,ground,lane,wrap,clamp,pose,bearing,forest,L,rideSurface} from './sim.js'
 
 // Vertical suspension at each contact. The arcade controller supplies planar motion.
 export function makeSuspension(type){
@@ -18,7 +18,8 @@ export function makeSuspension(type){
  let last,airPitch,airRoll,groundPitch,groundRoll
  return (c,dt)=>{
   const s=wrap(c.distance),x=lane(s,c.branch)+c.d
-  const center=pose(s,x),base=center.y
+  const center=pose(s,x),terrain=ground(s,x),base=rideSurface(terrain,hover)
+  const floating=hover&&terrain.wet
   const next=pose(s+.1,x)
   const scale=Math.max(.3,10*Math.hypot(next.x-center.x,next.z-center.z))
   // The model faces -Z. Positive steering points its nose toward increasing track offset.
@@ -31,7 +32,7 @@ export function makeSuspension(type){
    const u=p.x*cos-p.z*sin
    const v=(-p.x*sin-p.z*cos)/scale
    const contact=ground(s+v,x+u)
-   p.floor=contact.height
+   p.floor=rideSurface(contact,hover)
    nearEdge ||= contact.edge>-.65
    const y=p.body.position
    if(reset||!amount){
@@ -58,12 +59,15 @@ export function makeSuspension(type){
   const [rl,rr,fl,fr]=posts.map(p=>p.floor),front=(fl+fr)/2,rear=(rl+rr)/2
   const [a,b,d,e]=posts.map(p=>p.body.position.y)
   const bounce=((a+b)*nose+(d+e)*1.21)/(2*(nose+1.21))-base
-  const y=base+rideLift+clamp(bounce*(miata?1.3:1),-.48,.65)
+  const bounceY=base+rideLift+clamp(bounce*(miata?1.3:1),-.48,.65)
+  const y=floating?Math.max(base+.09,bounceY):bounceY
   const contactPitch=Math.atan2(front-rear,nose+1.21)
   const contactBank=rearWidth?(rr-rl+fr-fl)/(2*(rearWidth+frontWidth)):0
   const contactRoll=Math.atan(contactBank*Math.cos(contactPitch))
   // Limit how quickly a wheel dropping over the edge can tip the chassis.
-  if(reset||forest||hover){
+  if(floating){
+   groundPitch=clamp(contactPitch,-.045,.045);groundRoll=clamp(contactRoll,-.045,.045)
+  }else if(reset||forest||hover){
    groundPitch=contactPitch;groundRoll=contactRoll
   }else{
    const rate=nearEdge?1.8:8
@@ -87,7 +91,7 @@ export function makeSuspension(type){
   }
   airPitch=pitch
   airRoll=roll
-  const compression=(miata?.46:.34)*c.impact*Math.min(1.5,amount)
+  const compression=floating?.75*Math.max(0,c.impact-.55):(miata?.46:.34)*c.impact*Math.min(1.5,amount)
   const normalY=Math.cos(pitch)*Math.cos(roll)
   const requested=posts.map(p=>(p.floor-y+compression+p.z*Math.tan(pitch)-p.x*bank)*normalY)
   // The bump stop raises the chassis so the compressed tire can stay at contact height.
