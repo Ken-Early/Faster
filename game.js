@@ -1,7 +1,7 @@
 import {graphics} from './lighting.js'
 import {makeRoadLife} from './roadlife.js'
 import {buildForest} from './forest.js'
-import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel,slipstreamCharging} from './sim.js'
+import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel,slipstreamCharging,pendingDriftTurbo} from './sim.js'
 import * as T from 'three'
 import {makeVehicle} from './vehicles.js'
 import {scenery} from './scenery.js'
@@ -107,9 +107,10 @@ function launch(grid){
  $('hud').className='hud'
  $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward"></div><div class="reset-toast">Reset!</div><div id="opponents"></div><div class="checkpoint-alert" role="status" hidden><strong>Checkpoint missed</strong><span>Stay on track · −'+checkpointPenalty+' pts</span></div></div>').join('')
  const meter=$('hud').querySelector('.meter')
- meter.insertAdjacentHTML('beforeend',[20,40,60,80].map(n=>`<span style="bottom:${n}%"></span>`).join('')+'<em></em>')
+ meter.insertAdjacentHTML('beforeend',[20,40,60,80].map(n=>`<span style="bottom:${n}%"></span>`).join('')+'<em></em><div class="drift-preview" aria-hidden="true" hidden></div>')
  meter.parentElement.insertAdjacentHTML('beforeend','<div class="slipstream" hidden><strong>Slipstream</strong><span>Turbo charging</span></div>')
  meter.parentElement.insertAdjacentHTML('beforeend','<div class="damage-alert" role="status" hidden><strong>Damage penalty</strong><span></span></div>')
+ meter.parentElement.insertAdjacentHTML('beforeend','<div class="return-alert" role="status" hidden><kbd>R</kbd> TO RETURN</div>')
 }
 function pause(){
  if(racing){showLeave();return}
@@ -199,6 +200,25 @@ function input(pad){
  gas:held('KeyW','ArrowUp')?1:btn(7),brake:held('KeyS','ArrowDown')?1:btn(6),drift:held('Space','Numpad0')||!!btn(2),boost:held('ShiftLeft','ShiftRight')||(!blockBoost&&btn(0)),reset:held('KeyR','Slash')||btn(3)}
 }
 function event(c,name,other,closing){
+ if(c.id===seat&&name==='drift-turbo'){
+  const meter=$('hud').querySelector('.meter')
+  if(meter){
+   const burst=document.createElement('div')
+   burst.className='drift-burst'
+   burst.setAttribute('aria-hidden','true')
+   burst.style.bottom=closing+'%'
+   for(let j=0;j<8;j++){
+    const spark=document.createElement('b')
+    const angle=(j+.35)*Math.PI/4
+    const distance=j%2?15:24
+    spark.style.setProperty('--dx',Math.cos(angle)*distance+'px')
+    spark.style.setProperty('--dy',Math.sin(angle)*distance+'px')
+    burst.append(spark)
+   }
+   burst.addEventListener('animationend',()=>burst.remove(),{once:true})
+   meter.append(burst)
+  }
+ }
  if(c.id===seat&&name==='land'&&closing!=null&&c.impact>.55){
   c.landingAt=clock
   c.landingKick=(c.impact-.55)/.45
@@ -228,6 +248,9 @@ function event(c,name,other,closing){
   return
  }
  if(name==='collision'){
+  const across=other.d-c.d,along=other.distance-c.distance
+  models[c.id].userData.driverHit?.(across,along,closing)
+  models[other.id].userData.driverHit?.(-across,-along,closing)
   life.collision(c,other,closing,models)
   return
  }
@@ -287,6 +310,11 @@ function hud(c){
   v[8].style.transform='translate(-50%,-50%) rotate(-6deg) scale('+scale+')'
  }
  v[4].firstChild.style.height=c.turbo+'%'
+ const preview=v[4].querySelector('.drift-preview')
+ const pending=pendingDriftTurbo(c)
+ preview.hidden=pending<=0
+ preview.style.bottom=c.turbo+'%'
+ preview.style.height=pending+'%'
  v[4].dataset.drafting=String(slipstream)
  v[4].dataset.ready=String(c.ready)
  for(let j=1;j<=4;j++)v[4].children[j].classList.toggle('charged',c.turbo>=20*j)
@@ -298,7 +326,10 @@ function hud(c){
  v[6].style.fill=forest?'#b4cbff':'#07050c'
  const deep=c.offRoad&&c.wet&&!forest&&seaLevel-ground(s,lane(s,c.branch)+c.d).height>.75
  const terrainLabel=deep?'DEEP WATER':c.wet?'SHALLOWS':'OFF TRACK'
- label(v[5],c.offRoad?terrainLabel+'  /  R TO RETURN':c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
+ label(v[5],c.offRoad?terrainLabel:c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
+ const returnAlert=v[14]
+ label(returnAlert.firstElementChild,usingPad?'Y':'R')
+ returnAlert.hidden=!(c.offRoadTicks*step>=1.5)
  if(forest&&c.trail&&!c.finish&&!c.offRoad)v[5].textContent=c.trailPower?'SHORTCUT  //  POWERED':c.ready?'SHORTCUT  //  SHIFT TO BOOST':'DEEP MUD  //  BOOST NEEDED'
 }
 const obj=new T.Object3D()
@@ -319,6 +350,7 @@ function updateModel(c,dt){
  m.userData.resetDropHeight=dropHeight
  m.rotation.set(ride.pitch,-a-c.yaw-Math.PI/2,ride.roll,'YXZ')
  m.userData.update(dt,c.v,c.steer,c.pulse>0,clock,ride.travel,c.frontAngle,c.power,c.fanBias,c.air)
+ m.userData.updateDriver?.(c,cars,dt,clock,ride.travel,mode==='race'&&time>1)
  m.userData.setLights(forest,c.braking,c.damage>=maxVehicleDamage)
  m.userData.beam.castShadow=forest&&c.id===seat&&lighting.settings.quality>1
  life.damage(m,c,dt,ride.travel,clock)

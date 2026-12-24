@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import miataKit from './miata-kit.js'
 import spindleKit from './spindle-kit.js'
 
 export const finishScale={value:1}
@@ -18,7 +19,7 @@ const sides = [-1,1];
 const angles = (n,fn) => { for(let i=0;i<n;i++) fn(i*2*pi/n,i); };
 
 // Bake small painted parts together. Keep a separate batch only for each moving assembly.
-function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false) {
+function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false,roadster=false) {
   const treadBlur={value:0}
   let coverUV=null
   const finishData=[],p=[], n=[], c=[], indices=[], outlines=[];
@@ -33,6 +34,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false) 
       e.dispose();
     }
     const col=new THREE.Color(tint), start=p.length/3;
+    if(roadster&&finishMask===0)finishMask=[ink,carbon].includes(tint)?-1:tint===steel?-5:-2
     if((matteFrame&&tint===ink)||tint===podBand)finishMask=-1;
     p.push(...g.attributes.position.array);
     n.push(...g.attributes.normal.array);
@@ -220,6 +222,22 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false) 
              sunlight=outgoingLight*.82+diffuseColor.rgb*.3+vec3(.012,.019,.032)*edgeLight;
              nightEdge=vec3(0.);
            }
+           // Candy enamel with cool shadows and a thin reflection on the fenders.
+           if(finishInfo.w< -1.5){
+             vec3 N=normalize(panelNormal);
+             float sun=N.y-.43*N.x+.20*N.z;
+             vec3 reflected=outgoingLight/(1.+outgoingLight);
+             vec3 tone=mix(vec3(.35,.28,.48),vec3(.86,.75,.89),smoothstep(-.16,.15,sun));
+             tone=mix(tone,vec3(1.13,1.24,1.08),smoothstep(.58,.71,sun));
+             float streak=(1.-smoothstep(.014,.078,abs(N.y-.81)))*smoothstep(.1,.46,abs(N.x)+abs(N.z));
+             sunlight=diffuseColor.rgb*tone+reflected*.28+vec3(1.,.78,.53)*(.42*streak+.17*edgeLight+.09*sunStreak);
+             if(abs(finishInfo.w+3.)<.25){
+               float ridge=1.-smoothstep(.01,.055,abs(abs(localPos.x)-.715));
+               sunlight+=vec3(.55,.32,.16)*ridge*smoothstep(.68,.94,N.y);
+             }
+             if(finishInfo.w< -4.5)sunlight=reflected*.66+vec3(.09,.12,.17)*skyBand+vec3(.89,.78,.58)*sunStreak;
+             nightEdge*=.35;
+           }
            outgoingLight=mix(outgoingLight+nightEdge,sunlight,daylight);
            #include <opaque_fragment>
            // Reserve a small gap below opaque scene alpha for vehicle print/AA.
@@ -296,7 +314,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false) 
     return mesh;
   }
   function sculpt(name,tint,x=0,y=0,z=0,rotation=null,scale=null){
-    const [positions,normals,faces]=spindleKit[name]
+    const [positions,normals,faces]=miataKit[name]??spindleKit[name]
     const geometry=new THREE.BufferGeometry()
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3))
     geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3))
@@ -305,7 +323,7 @@ function parts(isWheel=false, treadRadius=0, outerShoulder=0, matteFrame=false) 
       coverUV=Array(p.length/3*2).fill(0)
       for(let i=0;i<positions.length;i+=3)coverUV.push(positions[i]/.74+.5,positions[i+2]/1.4)
     }
-    const mask={tread:2,tank:1,tail:1,cover:5,fairing:6,vent:-1,coil:4}
+    const mask={deck:-3,nose:-3,tread:2,tank:1,tail:1,cover:5,fairing:6,vent:-1,coil:4}
     add(geometry,tint,x,y,z,rotation,scale,false,name.startsWith('shoulder')?6:mask[name]??0)
   }
   function tireCarcass(radius,width){
@@ -335,6 +353,17 @@ function wheel(parent,x,y,z,r,w,color,sculpted=false) {
     });
   }
   return finish(parent,x,y,z);
+}
+
+function rollTire(wheel,dt,speed,radius){
+  const angle=dt*speed/radius
+  wheel.rotation.x-=angle
+  // Begin blending before the first half-pitch of motion per frame,
+  // then hold the smooth look above that threshold.
+  const pitches=Math.abs(angle)*16/(2*Math.PI)
+  const target=THREE.MathUtils.smoothstep(pitches,.20,.50)
+  const blur=wheel.userData.treadBlur
+  blur.value=THREE.MathUtils.lerp(blur.value,target,1-Math.exp(-dt*(target>blur.value?34:15)))
 }
 
 function spindle(root,body,lights,paint,spin) {
@@ -448,19 +477,9 @@ function spindle(root,body,lights,paint,spin) {
     })
     front.position.y=.34+travel[2]
 
-    function roll(wheel,radius){
-      const angle=dt*speed/radius
-      wheel.rotation.x-=angle
-      // Begin blending before the first half-pitch of motion per frame,
-      // then hold the smooth look above that threshold.
-      const pitches=Math.abs(angle)*16/(2*Math.PI)
-      const target=THREE.MathUtils.smoothstep(pitches,.20,.50)
-      const blur=wheel.userData.treadBlur
-      blur.value=THREE.MathUtils.lerp(blur.value,target,1-Math.exp(-dt*(target>blur.value?34:15)))
-    }
-    for(const w of wheels)roll(w,.43)
+    for(const w of wheels)rollTire(w,dt,speed,.43)
     front.rotation.order='YXZ';
-    roll(front,.34)
+    rollTire(front,dt,speed,.34)
     front.rotation.y=-frontAngle;
   };
 }
@@ -622,6 +641,163 @@ function bike(root,body,lights,paint){
  }
 }
 
+// Animation lives on the cached model. No gesture or spring feeds the simulation.
+function miataDriver(root,paint,rose,cream,blush){
+ const batch=()=>parts(false,0,0,false,true)
+ const jacket=batch(),shell=batch(),wheel=batch()
+ jacket.ball(rose,0,.181,0,.214,.245,.161)
+ jacket.ball(blush,0,.315,-.012,.194,.113,.13)
+ jacket.strut(ink,[0,.335,0],[0,.489,0],.091)
+ const torso=jacket.finish(root,-.41,.69,.085)
+ shell.ball(cream,0,0,0,.231,.244,.228)
+ shell.ball(ink,0,-.006,-.095,.239,.134,.18)
+ shell.ball(steel,0,.032,-.25,.126,.021,.023)
+ shell.ball(amber,0,.213,.107,.049,.05,.049)
+ const head=shell.finish(torso,0,.608,.036)
+ head.rotation.order='YXZ'
+ wheel.ring(ink,0,0,0,.167,.023)
+ wheel.ball(rose,0,0,0,.046,.046,.032)
+ for(const a of [0,pi,1.5*pi])wheel.strut(steel,[0,0,0],[.16*Math.cos(a),.16*Math.sin(a),0],.014)
+ const steering=wheel.finish(root,-.41,.946,-.255)
+ steering.rotation.x=-.34
+ const link=(color,r)=>{
+  const b=batch()
+  b.strut(color,[0,0,0],[0,1,0],r,r*.86)
+  b.ball(color,0,0,0,r,r*.27,r)
+  return b.finish(root)
+ }
+ const arms=sides.map(s=>{
+  const loop=batch(),glove=batch()
+  loop.strut(rose,[s*.014,0,0],[s*.153,.034,0],.029,.092)
+  loop.strut(paint,[s*.02,.008,.018],[s*.149,.047,.018],.024,.068)
+  loop.ball(blush,s*.112,.074,.059,.034,.009,.009)
+  glove.ball(cream,0,0,0,.066,.075,.066)
+  glove.ball(blush,-s*.046,0,.023,.033,.044,.034)
+  glove.ball(rose,0,.008,.06,.026,.026,.01)
+  return {s,bow:loop.finish(head,0,.207,.109),upper:link(rose,.066),lower:link(blush,.06),
+   hand:glove.finish(root),shoulder:V(),elbow:V(),grip:V()}
+ })
+ const axis=V(),bend=V(),raised=V()
+ function connect(mesh,a,b){
+  mesh.position.copy(a)
+  mesh.scale.y=axis.subVectors(b,a).length()
+  mesh.quaternion.setFromUnitVectors(up,axis.normalize())
+ }
+ // A damped response for each joint. Substeps keep hard landings stable at low FPS.
+ const springs=[]
+ function joint(rate,damping=.72){
+  const joint={x:0,v:0}
+  springs.push(joint)
+  return (goal,dt,kick=0)=>{
+   joint.v+=kick
+   for(let t=dt;t>0;t-=1/120){
+    const h=Math.min(t,1/120)
+    joint.v+=((goal-joint.x)*rate*rate-2*damping*rate*joint.v)*h
+    joint.x+=joint.v*h
+   }
+   return joint.x
+  }
+ }
+ const roll=joint(12),pitch=joint(14),lift=joint(19,.52),neck=joint(15,.56),look=joint(12),
+  nod=joint(17,.5),wheelAngle=joint(20),pump=joint(20),win=joint(12)
+ for(const arm of arms)arm.flutter=joint(22+arm.s*2,.39)
+ const {clamp,smoothstep,lerp}=THREE.MathUtils
+ let glance=0,glanceEnd=0,glancing=false
+ let owner,speed,slide,hit,impact,place,gesture=0,until=0,cooldown=0,passes=0,shock=0,sideHit=0
+ let foreHit=0
+ root.parent.userData.driverHit=(across,along,closing)=>{
+  shock=clamp(closing/16,.22,1)
+  const angle=Math.atan2(across,along)-(owner?.yaw??0)
+  sideHit=Math.sin(angle)*shock
+  foreHit=Math.cos(angle)*shock
+ }
+ root.parent.userData.updateDriver=(c,cars,dt,time,travel,racing)=>{
+  if(owner!==c||c.ghost>0){
+   glancing=false;glanceEnd=0
+   owner=c;speed=c.v;slide=c.slide;hit=c.hit;impact=c.impact;place=c.place
+   gesture=until=cooldown=passes=shock=sideHit=foreHit=0
+   for(const j of springs)j.x=j.v=0
+  }
+  if(dt<=0)return
+  const pace=smoothstep(Math.abs(c.v),0,14)
+  const accel=clamp((c.v-speed)/Math.max(dt,.016)/23,-1,1)
+  const slam=c.impact>impact+.02?c.impact:0
+  if(c.hit>hit+.04&&!shock){
+   shock=clamp(Math.hypot(c.slide-slide,c.v-speed)/10,.32,1)
+   const angle=Math.atan2(slide-c.slide,speed-c.v)
+   sideHit=Math.sin(angle)*shock
+   foreHit=Math.cos(angle)*shock
+  }
+  speed=c.v;slide=c.slide;hit=c.hit;impact=c.impact
+  // A nearby opponent gets a quick look. The driver returns to the road
+  // even if both cars remain side by side.
+  let nearby=0,best=5.8
+  for(const o of cars){
+   if(o===c||o.left||o.ghost||o.branch!==c.branch)continue
+   const along=o.distance-c.distance,across=o.d-c.d
+   if(Math.abs(along)>3.4||Math.abs(across)<1.15||Math.abs(o.air-c.air)>1.5)continue
+   const gap=Math.hypot(along,across)
+   if(gap<best){best=gap;nearby=Math.sign(across)}
+  }
+  if(!nearby)glancing=false
+  if(nearby&&!glancing&&racing){
+   glance=nearby;glanceEnd=time+.52;glancing=true
+  }
+  if(racing&&place!==c.place&&c.v>6&&!c.finish&&!c.ghost&&!c.hit&&time>=cooldown){
+   const gained=c.place<place
+   if(!gained||passes++%2===0){
+    gesture=gained?1:-1;until=time+.77;cooldown=time+2.6
+   }
+  }
+  place=c.place
+  if(time>=until||c.hit||c.finish||c.air>.25||!racing)gesture=0
+  const victory=win(c.finish&&c.place===1?1:0,dt)
+  const fist=pump(gesture===1&&until-time>.21?1:0,dt)
+  const shake=gesture===-1?.55*Math.sin((until-time)*19)*Math.sin(pi*(until-time)/.77):0
+  const steer=c.frontAngle||0
+  const turn=clamp(Math.tan(steer)*c.v*c.v/54,-1,1)
+  const drift=c.drift||0,boost=c.pulse>0?1:0
+  const reverse=smoothstep(-c.v,.2,2.8)
+  const air=smoothstep(c.air,.06,.85)
+  const bump=clamp((travel[0]+travel[1]+travel[2]+travel[3])*.25,-.12,.12)
+  const lean=roll(.24*turn*(1-air)+.09*reverse,dt,-sideHit*4)
+  const tilt=pitch(.115*accel+.085*boost-.24*drift-(c.braking&&c.v>1?.15:0),dt,-foreHit*3.4)
+  const bounce=lift(.108*air+.26*bump+.036*victory,dt,-slam*3.65)
+  torso.position.y=.69+clamp(bounce,-.119,.15)
+  torso.rotation.set(clamp(tilt,-.34,.145),.48*reverse,clamp(lean,-.34,.34),'ZXY')
+  const peek=time<glanceEnd&&pace>.15?glance:0
+  const direction=drift>.1?clamp(c.slide/Math.max(3,Math.abs(c.v))-c.yaw,-.91,.91):0
+  const target=reverse>0?1.61*reverse:peek&&drift<.25?-peek*1.05:-.43*c.steer*pace-direction*drift
+  head.rotation.y=look(target+shake,dt)
+  head.rotation.z=neck(-lean*1.42-.12*turn,dt,-sideHit*6)
+  head.rotation.x=nod(tilt*.58+.095*boost-.19*victory+.12*air,dt,-slam*3.9-foreHit*5)
+  steering.rotation.z=wheelAngle(-clamp(steer*4.2+c.steer*.48,-1.24,1.24),dt)
+  torso.updateMatrix();steering.updateMatrix()
+  for(const arm of arms){
+   const {s,bow,upper,lower,hand,shoulder,elbow,grip}=arm
+   const wind=pace*(.09+.17*boost)
+   const flap=arm.flutter(wind*Math.sin(time*(16+s*2)+s)+bump*.95+air*.18,dt,(slam+shock)*6+s*sideHit*2)
+   bow.rotation.set(.12+wind+flap*.48,lean*.55,s*clamp(flap,-.62,.62)-lean*.52)
+   shoulder.set(s*.173,.316,-.018).applyMatrix4(torso.matrix)
+   grip.set(s*.167,0,0).applyMatrix4(steering.matrix)
+   const reach=Math.max(victory,s>0?fist:0)
+   raised.set(-.41+s*(.328+.055*victory),1.617+.045*Math.sin(time*12+s),.065)
+   hand.position.copy(grip).lerp(raised,reach)
+   hand.position.x+=s*.135*Math.sin(pi*reach)
+   hand.rotation.z=lerp(steering.rotation.z,-s*.23,reach)
+   // Bend outwards and down, keeping the hands locked to the wheel rim.
+   axis.subVectors(hand.position,shoulder)
+   const length=axis.length()
+   axis.normalize()
+   bend.set(s*.65,-1,.32)
+   bend.addScaledVector(axis,-axis.dot(bend)).normalize()
+   elbow.lerpVectors(shoulder,hand.position,.5).addScaledVector(bend,Math.sqrt(Math.max(.001,.082-length*length*.25)))
+   connect(upper,shoulder,elbow);connect(lower,elbow,hand.position)
+  }
+  sideHit=foreHit=shock=0
+ }
+}
+
 function miata(root,body,lights,paint){
  const {box,ball,strut,hull,ring}=body
  const rose=0xcf215f,cream=0xfff3e3,blush=0xffbdd9
@@ -629,40 +805,66 @@ function miata(root,body,lights,paint){
  hull(ink,[[-1.94,.2,.47,.72],[-1.55,.15,.58,.73],[1.54,.15,.59,.73],[1.94,.21,.53,.75]])
  box(carbon,0,.59,.04,1.52,.14,1.45)
  body.section(4)
- hull(paint,[[-2.02,.23,.52,.68],[-1.89,.17,.64,.84],[-1.63,.19,.72,.89],[-.69,.24,.83,.88],[-.52,.29,.8,.84]])
+ body.sculpt('nose',paint)
  ball(ink,0,.365,-2.016,.44,.108,.034)
  ball(rose,0,.34,-2.045,.25,.04,.012)
  body.section(5)
- hull(paint,[[.68,.24,.84,.86],[1.19,.2,.89,.91],[1.76,.19,.84,.9],[1.96,.24,.78,.8]])
- box(rose,0,.29,1.962,1.49,.045,.03)
- box(ink,0,.56,1.97,1.55,.29,.04,null,true)
- box(blush,0,.55,1.998,.48,.19,.024)
- box(cream,0,.55,2.012,.438,.152,.009)
- // Pixel lettering on the rear plate.
- ;['110 100 111 111 10001','101 100 101 101 11011','110 100 101 101 10101','101 100 101 101 10001','110 111 111 111 10001'].forEach((row,j)=>{
-  for(let i=0;i<row.length;i++)if(row[i]==='1')box(rose,(i-10)*.019,.603-j*.026,2.02,.018,.024,.006)
+ body.sculpt('deck',paint)
+ body.sculpt('valance',paint)
+ body.sculpt('lip',ink)
+ body.sculpt('ducktail',paint)
+ // Small enamel daisy above the plate echoes the flower wheel centres.
+ angles(5,t=>ball(cream,.031*Math.cos(t),.735+.031*Math.sin(t),1.95,.021,.021,.009))
+ ball(amber,0,.735,1.96,.02,.02,.01)
+ for(const s of sides){
+  strut(ink,[0,.871,1.894],[s*.617,.848,1.857],.012)
+  strut(ink,[s*.617,.848,1.857],[s*.814,.809,1.832],.011)
+  box(rose,s*.54,.338,1.955,.197,.033,.016)
+ }
+ box(ink,0,.9,1.906,.457,.043,.015)
+ body.sculpt('plate',ink,0,.556,1.979,null,[1.05,1.07,1])
+ box(blush,0,.556,1.999,.492,.198,.012)
+ box(cream,0,.556,2.009,.46,.176,.009)
+ for(const s of sides)ball(steel,s*.237,.556,2.012,.005,.005,.005)
+ // BOUGIE
+ ;['110 111 101 0111 111 111',
+   '101 101 101 1000 010 100',
+   '110 101 101 1011 010 111',
+   '101 101 101 1001 010 100',
+   '110 111 111 0111 111 111'].forEach((row,j)=>{
+  for(let i=0;i<row.length;i++)if(row[i]==='1')box(rose,(i-(row.length-1)/2)*.018,.608-j*.026,2.02,.017,.024,.006)
  })
- box(paint,0,.845,1.815,1.66,.065,.14,[.1,0,0],true)
+ function stripes(s,rows){
+  for(let i=1;i<rows.length;i++){
+   const [z0,y0]=rows[i-1],[z1,y1]=rows[i]
+   box(cream,s*.101,(y0+y1)*.5+.003,(z0+z1)*.5,.143,.006,Math.hypot(z1-z0,y1-y0),[-Math.atan2(y1-y0,z1-z0),0,0])
+  }
+ }
  for(const s of sides){
   body.section(4)
   // Raised popup lamps and paired bonnet stripes.
-  box(cream,.107*s,.778,-1.16,.156,.012,1.02,[-.115,0,0])
+  stripes(s,[[-1.66,.737],[-1.23,.789],[-.75,.827]])
   box(ink,.59*s,.796,-1.58,.346,.25,.26,[.12,0,0],true)
   box(paint,.59*s,.925,-1.58,.36,.036,.3,[.12,0,0],true)
   ring(steel,.59*s,.799,-1.725,.107,.012)
-  lights.ball(amber,s*.66,.55,-1.973,.112,.032,.032)
+  ball(amber,s*.66,.55,-1.973,.112,.032,.032)
   body.section(5)
-  box(cream,s*.107,.873,1.47,.156,.012,.57,[.085,0,0])
-  ball(ink,s*.532,.58,1.983,.285,.145,.04)
-  ring(rose,s*.607,.58,2.038,.079,.011)
-  lights.ball(0xffc27b,s*.405,.58,2.01,.075,.073,.024)
-  lights.ball(cream,s*.434,.608,2.032,.027,.022,.008)
+  stripes(s,[[.91,.897],[.96,.899],[1.27,.908],[1.62,.876],[1.77,.845]])
+  body.sculpt('bezel',ink,s*.534,.566,1.969)
+  const x=s*.624
+  ring(steel,x,.566,1.995,.111,.01)
+  ring(ink,x,.566,2.002,.099,.012)
+  ring(rose,x,.566,2.029,.079,.008)
+  ring(steel,s*.416,.566,2,.067,.009)
+  ball(0xffab37,s*.416,.566,2.006,.059,.059,.021)
+  ball(cream,s*.416-.016,.588,2.024,.015,.011,.006)
+  ball(blush,x-.034,.616,2.031,.021,.009,.004)
   body.section(s<0?0:1)
   strut(ink,[s*.81,.79,-.46],[s*.981,.88,-.49],.029)
   ball(paint,s*1.01,.9,-.49,.112,.065,.077)
   ball(steel,s*1.01,.9,-.44,.093,.052,.042)
   body.section(s<0?2:3)
-  box(paint,s*.802,.502,.012,.173,.608,1.414,null,true)
+  body.sculpt('door'+s,paint)
   box(rose,s*.87,.225,0,.106,.104,1.5,null,true)
   box(ink,s*.896,.72,.47,.021,.042,.167)
   box(cream,s*.91,.73,.47,.015,.024,.129)
@@ -673,16 +875,23 @@ function miata(root,body,lights,paint){
   for(const z of [-1.21,1.21]){
    body.section(z<0?4:5)
    // The fender lip follows the wheel arch, leaving the tire sidewall exposed.
-   for(let i=0;i<14;i++){
-    const point=t=>[s*.898,.34+.404*Math.sin(t),z+.412*Math.cos(t)]
-    strut(paint,point(pi*i/14),point(pi*(i+1)/14),.054)
-   }
+   body.sculpt('arch',paint,s*.922,.339,z)
+   ball(ink,s*.697,.449,z,.012,.28,.393)
   }
   body.section(-1)
   box(ink,s*.78,.8,.065,.088,.047,1.34)
   ball(cream,s*.409,.895,.425,.266,.342,.127)
   ball(rose,s*.409,.909,.487,.214,.27,.085)
-  box(cream,s*.409,1.181,.44,.334,.224,.143,null,true)
+  body.sculpt('headrest',cream,s*.409,1.158,.437)
+  body.sculpt('headrest',rose,s*.409,1.158,.481,null,[.82,.78,.55])
+  let last=[s*.409-.208,.879,.59]
+  for(let j=0;j<=16;j++){
+    const a=pi*j/16
+    const next=[s*.409-.208*Math.cos(a),1.052+.208*Math.sin(a),.59]
+    strut(steel,last,next,.026)
+    last=next
+  }
+  strut(steel,last,[s*.409+.208,.879,.59],.026)
   strut(ink,[s*.782,.79,-.66],[s*.657,1.362,-.327],.046)
   strut(paint,[s*.795,.8,-.665],[s*.67,1.362,-.33],.028)
  }
@@ -693,21 +902,14 @@ function miata(root,body,lights,paint){
  glass.position.set(0,1.075,-.5);glass.rotation.x=.535;root.add(glass)
  box(ink,0,1.262,-.258,.24,.073,.056)
  // Folded roof behind the seats, driver with a satin bow.
- for(let j=0;j<3;j++)ball(j===1?carbon:ink,0,.84+j*.036,.81-j*.066,.779,.078,.16)
- ring(ink,-.41,.946,-.255,.167,.025,-.34)
- ball(rose,-.41,.91,.085,.238,.28,.22)
- ball(cream,-.41,1.298,.121,.231,.244,.228)
- ball(ink,-.41,1.292,.026,.239,.134,.18)
- for(const s of sides){
-  strut(blush,[-.41+s*.16,.994,.08],[-.41+s*.15,.994,-.24],.063)
-  strut(rose,[-.41,1.496,.23],[-.41+s*.149,1.532,.23],.032,.092)
-  strut(paint,[-.41,1.506,.247],[-.41+s*.135,1.54,.247],.029,.072)
- }
- ball(amber,-.41,1.508,.27,.047,.049,.047)
- strut(steel,[.53,.205,1.72],[.53,.205,2.06],.092)
- ball(ink,.53,.205,2.061,.073,.073,.01)
+ body.sculpt('tonneau',ink,0,.887,.748)
+ for(const s of sides)strut(rose,[0,.945,.86],[s*.605,.945,.86],.007)
+ miataDriver(root,paint,rose,cream,blush)
+ strut(steel,[.53,.205,1.72],[.53,.205,2.06],.092,.096,28)
+ ring(steel,.53,.205,2.063,.087,.012)
+ strut(ink,[.53,.205,2.059],[.53,.205,2.065],.079,.079,28)
  const tires=[1.21,-1.21].flatMap(z=>sides.map(s=>{
-  const w=wheel(root,s*.82,.35,z,.35,.244,cream)
+  const w=wheel(root,s*.82,.35,z,.35,.244,cream,true)
   w.rotation.order='YXZ'
   const rim=parts()
   angles(5,t=>rim.ball(cream,s*.157,.112*Math.cos(t),.112*Math.sin(t),.024,.064,.064))
@@ -716,14 +918,15 @@ function miata(root,body,lights,paint){
   return w
  }))
  return (dt,v,steer,travel,angle)=>tires.forEach((w,i)=>{
-  w.position.y=.35+travel[i];w.rotation.x-=dt*v/.35
+  w.position.y=.35+travel[i]
+  rollTire(w,dt,v,.35)
   if(i>=2)w.rotation.y=-angle
  })
 }
 
 // Route each decorative assembly into its own batch while building the frame.
-function bodywork(matteFrame){
- const core=parts(false,0,0,matteFrame),panels=Array.from({length:6},()=>parts())
+function bodywork(matteFrame,roadster){
+ const core=parts(false,0,0,matteFrame,roadster),panels=Array.from({length:6},()=>parts(false,0,0,false,roadster))
  let dest=core
  const api={section:i=>dest=panels[i]||core}
  for(const key of Object.keys(core))api[key]=(...args)=>dest[key](...args)
@@ -793,8 +996,8 @@ function vehicleLights(chassis,type){
   brakes.push(lampGlow(chassis,x,y,z+.052,round?.84:.7,0xff2014))
  }
  if(type==='miata'){
-  brake(0,.833,1.89,.53,.04)
-  for(const sign of sides)brake(sign*.607,.58,2.009,.126,.11,true)
+  brake(0,.90,1.917,.411,.024)
+  for(const sign of sides)brake(sign*.624,.566,2.008,.094,.094,true)
  }else if(type==='bike')brake(0,1.16,1.73,.38,.085)
  else if(type==='bellows'){
   for(const sign of sides)brake(sign*.235,.562,1.73,.47,.09)
@@ -804,6 +1007,16 @@ function vehicleLights(chassis,type){
  if(type!=='miata')trim.finish(chassis)
  const lenses=front.finish(chassis,0,0,0,true)
  const tails=rear.finish(chassis,0,0,0,true)
+ if(type==='miata'){
+  // Keep the lamp assemblies attached as the front and rear panels break away.
+  const panels=chassis.parent.userData.panels
+  for(const [part,items] of [[panels[4],[lenses,...headlights]],[panels[5],[tails,...brakes]]]){
+   for(const item of items){
+    item.position.sub(part.position)
+    part.add(item)
+   }
+  }
+ }
  // All lenses use the same brake color, including the separate pod meshes.
  tails.material.vertexColors=false
  if(type==='spindle'){
@@ -839,7 +1052,7 @@ function vehicleLights(chassis,type){
 export function makeVehicle(type,color) {
   const hover=type==='bellows', root=new THREE.Group(), chassis=new THREE.Group();
   root.add(chassis);
-  const body=bodywork(type==='spindle'),lights=parts(),spin=[];
+  const body=bodywork(type==='spindle',type==='miata'),lights=parts(),spin=[];
   const paint=color??(hover?0xd4ed17:0xff6308);
   root.userData.paint=paint;
   const animate=({bellows,bike,miata,spindle}[type])(chassis,body,lights,paint,spin);

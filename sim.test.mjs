@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {create,tick,step,ai,L,tune,bearing,delta,pose,badgePoints,checkpointPenalty,maxVehicleDamage} from './sim.js'
+import {create,tick,step,ai,L,tune,bearing,delta,pose,badgePoints,checkpointPenalty,maxVehicleDamage,pendingDriftTurbo} from './sim.js'
 test('three laps in both seats with no duplicated split or finish',t=>{
  // The AI supplies steering relative to the course.
  const saved=tune.assist
@@ -38,13 +38,17 @@ test('drifting earns turbo, ready cue fires once, turbo boosts, reverse does not
  c.travelHeading=bearing(c.distance,c.branch)-.5
  let cues=0
  let qualifications=0
- const emit=(_,event)=>{
+ const payoutLevels=[]
+ const emit=(_,event,other,level)=>{
   if(event==='ready')cues++
   if(event==='drift-qualified')qualifications++
+  if(event==='drift-turbo')payoutLevels.push(level)
  }
+ assert.equal(pendingDriftTurbo(c),0)
  tick([c],[{gas:1}],step,emit)
  assert.equal(qualifications,1)
  assert.equal(c.turbo,99.9)
+ assert.equal(pendingDriftTurbo(c),100-c.turbo)
  assert.equal(c.ready,false)
  c.travelHeading=undefined
  c.yaw=0
@@ -53,6 +57,8 @@ test('drifting earns turbo, ready cue fires once, turbo boosts, reverse does not
  tick([c],[{gas:1}],3*step,emit)
  assert.equal(c.ready,true);assert.equal(cues,1)
  assert.equal(qualifications,1)
+ assert.equal(pendingDriftTurbo(c),0)
+ assert.deepEqual(payoutLevels,[100])
  tick([c],[{gas:1,boost:true}],30)
  assert.equal(c.ready,false);assert.ok(c.pulse>0);assert.equal(c.turbo,0)
  c.distance=2*L+.01;c.v=-5;c.lap=3;c.finish=0
@@ -88,11 +94,30 @@ test('aligned sideways travel does not count as drift and short drifts earn no t
  c.slide=0
  c.travelHeading=undefined
  c.steer=0
- for(let n=3;n<=4;n++)tick([c],[{gas:1}],n*step,(_,name,other,gained)=>{if(name==='drift-turbo')awards.push(gained)})
+ for(let n=3;n<=4;n++)tick([c],[{gas:1}],n*step,(_,name,other,level)=>{if(name==='drift-turbo')awards.push(level)})
  assert.equal(c.drifting,false)
  assert.equal(c.turbo,0)
  assert.equal(c.driftCharge,0)
  assert.deepEqual(awards,[])
+})
+test('drift charge keeps building off course and across the shoreline',()=>{
+ const c=create(['bellows'])[0]
+ c.driftCharge=34
+ for(const [n,d,wet,offRoad] of [[1,0,false,false],[2,12,false,true],[3,20,true,true]]){
+  const before=c.driftCharge
+  Object.assign(c,{distance:40,d,v:25,yaw:0,slide:0,air:0,vy:0,travelHeading:bearing(40,'main')-.5})
+  tick([c],[{gas:1}],n*step)
+  assert.equal(c.wet,wet)
+  assert.equal(c.offRoad,offRoad)
+  assert.ok(c.driftCharge>before)
+  assert.equal(c.turbo,0)
+ }
+ const pending=pendingDriftTurbo(c)
+ assert.ok(pending>=35)
+ Object.assign(c,{yaw:0,slide:0,travelHeading:undefined})
+ tick([c],[{gas:1}],4*step)
+ assert.equal(c.offRoad,true)
+ assert.equal(c.turbo,pending)
 })
 test('the first crest launches both machines at speed and lets them land',()=>{
  for(const type of ['spindle','bellows']){

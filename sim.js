@@ -1,5 +1,8 @@
 export const tune={suspension:2,grip:3.1,angle:10,speed:12,water:.61,charge:48,gravity:25,base:220,assist:0,sensitivity:1}
 const minDriftCharge=35
+export function pendingDriftTurbo(c){
+ return !c.ready&&c.driftCharge>=minDriftCharge?Math.min(c.driftCharge,100-c.turbo):0
+}
 export const badges=[[92,-5],[176,5],[293,-5],[711,5],[826,-5],[927,5]]
 export const breakwaterGuardrails=[
  {start:222,end:327,offset:.65,height:2.2},
@@ -277,7 +280,7 @@ export function create(types){
  driftCharge:0,airTurn:0,jumpMeters:0,jumpLabel:0,
  driftHeld:false,jumpBuffer:0,takeoffWindow:0,
  branch:'main',wet:false,flow:1,pulse:0,pressed:false,hit:0,clean:true,
- damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,collected:new Set(),offPrompt:false,lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
+ damage:0,skid:0,drafting:false,air:0,vy:0,impact:0,drift:0,reset:0,ghost:0,lap:1,finish:0,penalty:0,points:0,lastMissedCheckpoint:0,splits:[],entered:0,place:4-id,turbo:0,ready:false,offRoad:0,offRoadTicks:0,collected:new Set(),lastSafe:0,lastSafeD:(id%2?1:-1)*3.3
  }))
 }
 export function ai(c){
@@ -305,7 +308,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  const terrain=ground(s,oldX)
  const sled=c.type==='bellows', wet=c.wet=terrain.wet
  const edge=terrain.edge>0
- const bike=c.type==='bike',base=tune.base/3.6*(bike?1.07:sled?.94:1)
+ const bike=c.type==='bike',base=tune.base/3.6*(bike?1.04:sled?.94:1)
  c.dirt=!!terrain.dirt
  const surfaceSpeed=edge?(wet?tune.water:.83):wet?(forest?(sled?.96:.74):(sled?.87:.69)):1
  const bellowsSurfaceBonus=sled?(wet?.06:c.dirt&&!edge?.05:0):0
@@ -361,7 +364,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.slideHold=driftAssist?.2:counter||!turn||c.air||c.v<=tune.speed?0:Math.max(0,(c.slideHold||0)-dt)
  const sliding=c.slideHold>0
  const target=i.brake?-6:i.gas?max*i.gas+(c.pulse?8:0):0
- const engine=bike?14:sled?10:c.type==='miata'?12:11
+ const engine=bike?12.5:sled?10:c.type==='miata'?12:11
  // Rear tires share traction between propulsion and cornering.
  let traction=1
  if(!sled&&!c.air&&(i.gas||i.brake)){
@@ -445,7 +448,8 @@ export function tick(cars,inputs,time,emit=()=>{}){
  c.yaw=assisted?clamp(c.yaw+steering-dt*(c.yaw*2.9+k*c.v*.62),-1.45,1.45):delta(c.yaw+steering,0)
  const grit=tune.grip*(c.trailPower?1:c.dirt?(sled?.82:.55):1)
  const rearLoad=!sled&&c.v>tune.speed&&!counter?Math.max(0,c.power)**2*Math.abs(lock):0
- const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*(wet?.7:sled?.85:1)*(1-.26*rearLoad)*(.35+.65*frontGrip)
+ const surfaceGrip=wet?(bike?.55:.7):sled?.85:1
+ const grip=grit*(c.obstacleSlide?(counter?2.2:1.35):c.skid?.14:counter?2.2:sliding?.27+.28*catchSlide:bike?1.2:1)*surfaceGrip*(1-.26*rearLoad)*(.35+.65*frontGrip)
  if(assisted){
   c.travelHeading=undefined
   if(c.air)c.slide+=airInput*.45*c.v
@@ -463,7 +467,7 @@ export function tick(cars,inputs,time,emit=()=>{}){
  // Excess lateral speed drives the strength of the wake, smoke and tire sound.
  c.drift=c.drifting?clamp(Math.sin(excess)*c.v/9,0,1):0
  if(!c.pulse&&c.drafting)chargeTurbo(c,dt*.75*27,emit)
- if(c.drifting&&!c.pulse&&!c.ready&&!c.offRoad&&!c.hit&&!c.ghost&&!c.finish){
+ if(c.drifting&&!c.pulse&&!c.ready&&!c.hit&&!c.ghost&&!c.finish){
   const before=c.driftCharge
   c.driftCharge+=dt*.5625*tune.charge*clamp(slip*4,.6,2)
   if(before<minDriftCharge&&c.driftCharge>=minDriftCharge)emit(c,'drift-qualified')
@@ -636,13 +640,12 @@ export function tick(cars,inputs,time,emit=()=>{}){
  }
  }
  for(const c of cars){
-  if(c.offRoad||c.hit||c.ghost||c.finish)c.driftCharge=0
+  c.offRoadTicks=c.offRoad&&!c.finish?c.offRoadTicks+1:0
+  if(c.hit||c.ghost||c.finish)c.driftCharge=0
   if(!c.drifting&&c.driftCharge>0){
-   const amount=c.driftCharge
+   const amount=pendingDriftTurbo(c)
    c.driftCharge=0
-   if(amount<minDriftCharge)continue
-   const gained=chargeTurbo(c,amount,emit)
-   if(gained>0)emit(c,'drift-turbo',undefined,gained)
+   if(chargeTurbo(c,amount,emit)>0)emit(c,'drift-turbo',undefined,c.turbo)
   }
  }
  ;[...cars].sort((a,b)=>a.finish||b.finish?compareResults(a,b):b.distance-a.distance).forEach((c,j)=>c.place=j+1)
