@@ -10,6 +10,7 @@ const clips = {
 export class Sound {
   muted = false;
   musicOff = false;
+  spectatorPaused = false;
   musicVolume = 1;
   samples = {};
   loops = {};
@@ -147,6 +148,7 @@ export class Sound {
   }
 
   unlock() {
+    if(this.spectatorPaused)return;
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Context) return;
     if (!this.ctx) {
@@ -176,6 +178,18 @@ export class Sound {
       this.fan.filter.frequency.value = 460;
     }
     if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+  }
+
+  pauseForSpectator(paused) {
+    if(paused===this.spectatorPaused)return;
+    this.spectatorPaused=paused;
+    if(paused){
+      this.resumeAfterSpectator=this.ctx?.state==='running';
+      this.ctx?.suspend().catch(()=>{});
+    }else if(this.resumeAfterSpectator){
+      this.resumeAfterSpectator=false;
+      this.ctx?.resume().catch(()=>{});
+    }
   }
 
   mute(value) {

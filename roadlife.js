@@ -1,7 +1,7 @@
 import {BatchedRenderer,ParticleSystem,ConstantValue,IntervalValue,RenderMode} from 'three.quarks'
 import * as T from 'three'
 import * as C from 'cannon-es'
-import {forest,ground,pose,wrap,lane,L} from './sim.js'
+import {forest,ground,pose,wrap,lane,trackGap,trackMetres,stationAtMetres,advanceMetres} from './sim.js'
 
 // Loose panels use track coordinates (lateral, height, distance).
 export function makeRoadLife(scene){
@@ -212,7 +212,7 @@ export function makeRoadLife(scene){
  wakeGeo.setAttribute('color',new T.Float32BufferAttribute(colors,4))
  const localWake=new T.Mesh(wakeGeo,new T.MeshBasicMaterial({vertexColors:true,transparent:true,
   depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending,forceSinglePass:true}))
- const sink=new T.Vector3(),source=new T.Vector3(),across=new T.Vector3()
+ const sink=new T.Vector3(),source=new T.Vector3(),across=new T.Vector3(),bend=new T.Vector3()
  const batchVFX=new BatchedRenderer()
  const glint=document.createElement('canvas')
  glint.width=glint.height=64
@@ -235,7 +235,8 @@ export function makeRoadLife(scene){
     // Follow both moving endpoints through turns and elevation changes.
     const u=Math.min(1,p.age/p.life),a=u*8+p.phase
     const spread=(1-T.MathUtils.smoothstep(u,.81,1))*(.74+.98*u+.42*Math.cos(a))
-    p.position.copy(source).lerp(sink,u*(1.6-.6*u)).addScaledVector(across,p.side*spread)
+    const t=u*(1.6-.6*u)
+    p.position.copy(source).lerp(sink,t).addScaledVector(bend,4*t*(1-t)).addScaledVector(across,p.side*spread)
     p.position.y+=(.92+.48*Math.sin(a))*(1-u)
     p.color.w=wakeFade*Math.min(1,8*u,10*(1-u))
    }
@@ -247,7 +248,7 @@ export function makeRoadLife(scene){
  localWake.frustumCulled=false
  localWake.visible=false
  scene.add(localWake)
- function draft(c,models,clock,viewer,dt){
+ function draft(c,models,clock,viewer,dt,cars){
   const model=models[c.id],data=model.userData
   const fade=c.draftFade||0
   if(!data.inkParts){
@@ -269,14 +270,27 @@ export function makeRoadLife(scene){
   const start=models[c.wakeLeader].position,end=model.position
   const dx=end.x-start.x,dz=end.z-start.z,length=Math.max(.1,Math.hypot(dx,dz))
   const rightX=-dz/length,rightZ=dx/length
+  // Bend the ribbons and motes through the road midpoint. Only use its
+  // cross-track displacement, since stations aren't evenly spaced.
+  bend.set(0,0,0)
+  const leader=cars.find(o=>o.id===c.wakeLeader)
+  if(leader&&leader.branch===c.branch){
+   const span=trackGap(c.distance,leader.distance,c.branch)
+   if(span>0&&span<100){
+    const s=wrap(advanceMetres(c.distance,span*.5,c.branch))
+    const mid=pose(s,lane(s,c.branch)+(c.d+leader.d)*.5)
+    const offset=(mid.x-start.x)*rightX+(mid.z-start.z)*rightZ
+    bend.set(rightX*offset,0,rightZ*offset)
+   }
+  }
   let k=0
   for(const side of [-1,1])for(let i=0;i<=steps;i++){
    const u=i/steps,t=1/length+u*(1-1.6/length)
    const a=u*9-clock*5,r=.16+.48*u
    for(let j=-2;j<=2;j++){
     const off=side*(.76+u*.9+(r+j*.105)*Math.cos(a))
-    vertices.setXYZ(k++,start.x+dx*t+rightX*off,
-     start.y+(end.y-start.y)*t+.86+(r+j*.105)*Math.sin(a),start.z+dz*t+rightZ*off)
+    vertices.setXYZ(k++,start.x+dx*t+rightX*off+bend.x*4*t*(1-t),
+     start.y+(end.y-start.y)*t+.86+(r+j*.105)*Math.sin(a),start.z+dz*t+rightZ*off+bend.z*4*t*(1-t))
    }
   }
   vertices.needsUpdate=true
@@ -302,20 +316,20 @@ export function makeRoadLife(scene){
    body.addShape(new C.Box(new C.Vec3(.069,.026,.027)),new C.Vec3(0,-.066,.02))
   }else body.addShape(new C.Box(new C.Vec3(...size.toArray().map(v=>Math.max(.05,v*.38)))))
   const lateral=lane(wrap(c.distance),c.branch)+c.d
-  const center=pose(c.distance,lateral),next=pose(c.distance+.1,lateral)
-  const scale=Math.max(.3,Math.hypot(next.x-center.x,next.z-center.z)*10)
+  const center=pose(c.distance,lateral)
   const position=mesh.getWorldPosition(new T.Vector3())
   const dx=position.x-center.x,dz=position.z-center.z
   const sin=Math.sin(center.a),cos=Math.cos(center.a)
   const offset=dz*cos-dx*sin
   const side=Math.sign(mesh.position.x)|| (index%2?1:-1)
-  body.position.set(lateral+offset,position.y,c.distance+(dx*cos+dz*sin)/scale)
+  // Cannon integrates z in metres along the course, x across it.
+  body.position.set(lateral+offset,position.y,trackMetres(c.distance)+dx*cos+dz*sin)
   const rotation=mesh.getWorldQuaternion(new T.Quaternion())
   body.quaternion.set(rotation.x,rotation.y,rotation.z,rotation.w)
   // Launch into the chase view, then let air resistance and ground drag take over.
   const forward=c.travelHeading===undefined?c.v*Math.cos(c.yaw):c.v*Math.cos(c.travelHeading-center.a)
   body.velocity.set(c.slide*.75+side*(2.5+index*.24),
-   5.5+index*.35+Math.max(0,c.vy)*.55,(forward*1.06+Math.sign(forward||1)*3.4)/scale)
+   5.5+index*.35+Math.max(0,c.vy)*.55,forward*1.06+Math.sign(forward||1)*3.4)
   body.angularVelocity.set(side*(5+index*.6),3.5,side*7)
   copy.position.copy(position);copy.quaternion.copy(rotation)
   copy.visible=true;scene.add(copy);world.addBody(body)
@@ -327,7 +341,7 @@ export function makeRoadLife(scene){
    if(!attached&&hook.visible)detach(hook,c,i,true)
    hook.visible=attached
   })
-  function damagePanel(mesh,i,state,lastPanel=false){
+  function damagePanel(mesh,i,state,lastPanel=false,detached=state>=5){
    const rest=mesh.userData.rest??=mesh.position.clone()
    const compression=travel[i%4]
    const loose=state>=3
@@ -359,14 +373,21 @@ export function makeRoadLife(scene){
    }
    mesh.userData.crackAmount.value=Math.min(1,Math.max(0,state)*.4)
    mesh.material.color.setHex(loose?0xa38978:0xffffff)
-   if(state>=5&&mesh.visible){
+   if(detached&&mesh.visible){
     detach(mesh,c,i)
     if(lastPanel)c.burnUntil=clock+3
    }
-   mesh.visible=state<5
+   mesh.visible=!detached
   }
   const panels=m.userData.panels
-  panels.forEach((mesh,i)=>damagePanel(mesh,i,c.damage-i*2,i===panels.length-1))
+  panels.forEach((mesh,i)=>{
+   // Bellows keeps its original skirt cracks and hinge motion, but sheds
+   // panels 2–5 first. Keep mesh indices intact for hinges and debris.
+   const bellows=c.type==='bellows'
+   const stage=bellows?(i+4)%6:i
+   const wear=bellows&&i<2?i:stage
+   damagePanel(mesh,i,c.damage-wear*2,stage===panels.length-1,c.damage>=5+stage*2)
+  })
   m.userData.fanBraces?.forEach((mesh,i)=>damagePanel(mesh,i,c.damage-2-i*2))
   burn(m,c,clock)
  }
@@ -413,26 +434,26 @@ export function makeRoadLife(scene){
    mesh.material.opacity=.22*puff.strength*(1-progress)**1.4
   }
   scatter(chips,dt);scatter(sparks,dt)
-  for(const c of cars)draft(c,models,clock,viewer,dt)
+  for(const c of cars)draft(c,models,clock,viewer,dt,cars)
   if(dt>0)world.step(1/60,dt,7)
   for(const piece of pieces){
    const {body,copy,rest}=piece
    piece.age+=dt
    const pulse=Math.max(0,Math.cos(piece.age*2.5*Math.PI*2))**2
    copy.material.emissiveIntensity=pulse*1.65*Math.max(0,1-piece.age/1.2)
-   const p=body.position,v=body.velocity,g=ground(p.z,p.x)
+   const p=body.position,v=body.velocity,s=stationAtMetres(p.z),g=ground(s,p.x)
    if(p.y<g.height+rest){
     p.y=g.height+rest
     v.y=Math.max(0,-v.y*.36)
     const drag=Math.exp(-dt*4)
     v.x*=drag;v.z*=drag;body.angularVelocity.scale(drag,body.angularVelocity)
     for(const c of cars){
-     if(c.air||c.v<3||Math.abs(wrap(c.distance-p.z+L/2)-L/2)>1.65)continue
+     if(c.air||c.v<3||Math.abs(trackGap(c.distance,s))>1.65)continue
      const dx=p.x-lane(wrap(c.distance),c.branch)-c.d
      if(Math.abs(dx)<1.2){v.y=3;v.x=Math.sign(dx||1)*4;v.z=c.v*.52;body.angularVelocity.x=10}
     }
    }
-   const q=pose(p.z,p.x)
+   const q=pose(s,p.x)
    copy.position.set(q.x,p.y,q.z);copy.quaternion.copy(body.quaternion)
   }
   for(const a of crabs){
@@ -441,7 +462,7 @@ export function makeRoadLife(scene){
    group.visible=a.wait<=0
    if(a.wait>0){a.wait-=dt;continue}
    for(const c of cars){
-    const gap=wrap(s-c.distance+L/2)-L/2
+    const gap=trackGap(c.distance,s)
     if(c.v<2||gap< -1||gap>14)continue
     if(!a.run)a.run=a.x>=0?1:-1
     if(!a.fly&&gap<1.6&&c.air<.45&&Math.abs(a.x-c.d)<1.22)a.fly=.72

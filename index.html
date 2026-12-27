@@ -33,7 +33,11 @@ body.playing #sound,body.playing #music-mix{display:none}
 .view{overflow:hidden}
 .saved,.reward{position:absolute;background:var(--ink);color:#ffcf39;display:flex;align-items:center;gap:.18em;padding:.12em .52em .12em .12em;white-space:nowrap;box-shadow:3px 3px 0 #e95424}
 .saved{top:16%;left:2%;font-size:.62em;transform:skew(-7deg)}
-.reward{font-size:1.08em;border:2px solid #ffda48;box-shadow:5px 5px 0 #e95424,9px 9px 0 var(--ink)}
+.reward{left:3%;top:calc(15% + 1.55em);font-size:.64em;transform-origin:left top;border:2px solid #ffda48;box-shadow:3px 3px #e95424,5px 5px var(--ink)}
+.repair{position:absolute;top:100%;right:-.32em;display:flex;align-items:center;gap:.25em;padding:.2em .6em .18em .44em;font-size:.78em;letter-spacing:.035em;color:var(--ink);background:#56ffcf;border:2px solid var(--ink);box-shadow:2px 3px var(--ink);clip-path:polygon(0 0,100% 0,100% 120%,.55em 120%,0 68%)}
+.repair svg{width:1.04em;height:1.04em}
+.repair:after{content:"";width:.13em;height:.83em;background:currentColor;box-shadow:.21em 0 currentColor;transform:skew(-16deg);margin-left:.08em}
+@media(max-aspect-ratio:1/1){.reward{top:calc(11% + 1.55em)}}
 .saved:before,.reward:before{content:'';width:1.36em;height:1.36em;background:var(--badge) center/contain no-repeat}
 .stamp{position:absolute;padding:.18em .5em}
 .rank{left:2%;top:5%}.lap{right:2%;top:5%}.speed{left:2%;bottom:5%}.power{right:2%;bottom:5%;color:var(--acid)}
@@ -164,13 +168,41 @@ button:disabled{opacity:.65;cursor:default}
 #vehicle-picker .row button{padding-inline:.18em;font-size:clamp(11px,1.25vw,22px);min-width:0}
 @keyframes vehicle-arrival{from{opacity:0;transform:translateX(-24px) skewX(-5deg)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){#vehicle-picker:not([hidden]){animation:none}}
+body:has(> #free-help:not([hidden])) > :is(#menu,#hud,#count,#panel,#sound,#music-mix,#tweak,#padHelp){display:none!important}
+#watchBar{position:fixed;top:4vh;left:50%;transform:translateX(-50%);z-index:7;display:flex;align-items:center;gap:.38em;font:clamp(14px,2.3vh,24px) Race;white-space:nowrap}
+#watchBar.afterFinish{top:calc(5vh + clamp(22px,4.5vh,64px) * 1.4 + 10px)}
+@media(max-aspect-ratio:1/1){#watchBar.afterFinish{top:calc(18vh + 6.3vw + 10px)}}
+#watchBar button{font:inherit;padding:.42em .74em}
+#watchToggle{background:var(--acid);color:var(--ink);border-color:#cc9500}
+#watchName{background:#101323eb;padding:.48em .9em;border-bottom:3px solid var(--acid);text-transform:uppercase;max-width:45vw;overflow:hidden;text-overflow:ellipsis}
+body.watching :is(#hud,#count,#free-help,#padHelp){display:none!important}
+@media(max-width:600px){#watchBar{flex-wrap:wrap;justify-content:center;width:95vw}#watchName{max-width:60vw}}
+#menu.welcome section>:not(h1,#playNow),#menu:not(.welcome) #playNow{display:none}
+#playNow{position:relative;align-items:center;font-size:clamp(24px,min(4.6vh,5vw),44px);padding:.26em .65em;box-shadow:5px 6px 0 var(--ink),9px 10px 0 #f54a26;transition:transform .16s}
+#playNow:is(:hover,:focus-visible){transform:skew(-7deg) translateX(6px);color:var(--ink);background:#fff7dc}
+#playNow span{width:.53em;height:.7em;margin-right:.1em;background:currentColor;clip-path:polygon(0 0,45% 0,100% 50%,45% 100%,0 100%,55% 50%);filter:none}
+#playNow:after,#playNow:before{content:"";position:absolute;right:1.45em;width:.53em;height:.7em;background:currentColor;clip-path:polygon(0 0,45% 0,100% 50%,45% 100%,0 100%,55% 50%)}
+#playNow:before{right:2.15em}
+@media(prefers-reduced-motion:no-preference){
+ #playNow:before,#playNow:after,#playNow span{animation:play-arrow 1.5s infinite}
+ #playNow:after{animation-delay:.12s}
+ #playNow span{animation-delay:.24s}
+ @keyframes play-arrow{0%,60%,100%{opacity:1}30%{opacity:.32}}
+}
 </style>
 <canvas id="game"></canvas>
+<nav id="watchBar" hidden aria-label="Spectator controls">
+<button id="watchPrev" aria-label="Previous racer">←</button>
+<span id="watchName"></span>
+<button id="watchNext" aria-label="Next racer">→</button>
+<button id="watchToggle">Spectate [T]</button>
+</nav>
 <div id="padHelp" hidden style="position:fixed;bottom:0;right:0;z-index:9;background:#121623;color:white;padding:4px 10px;pointer-events:none;font:bold 14px Arial"></div>
-<main id="menu">
+<main id="menu" class="welcome">
 <section>
 <div class="row"><button id="solo" class="active">Solo</button><button id="online">Multiplayer</button></div>
 <h1>FASTER</h1>
+<button class="start" id="playNow">Play Now <span aria-hidden="true"></span></button>
 <div class="tag">Choose course &nbsp; / &nbsp; 03 laps</div>
 <div id="course" class="row"><button id="port">Breakwater Works</button><button id="pines">Hollow Pines</button></div>
 <div id="vehicle-picker" hidden>
@@ -197,7 +229,8 @@ button:disabled{opacity:.65;cursor:default}
 <input id="music-volume" aria-label="Music volume" type="range" min="0" max="100" step="5" value="100">
 </div>
 <button id="tweak">Debug [F2]</button>
-<aside id="debug" hidden><button id="closeTune">Close</button><div class="tag">Tuning</div><button id="defaults">Reset defaults</button></aside>
+<aside id="debug" hidden><button id="closeTune">Close</button><div class="tag">Tuning</div><button id="freelook" aria-pressed="false">Freelook [F6]</button><button id="freezeFrame" aria-pressed="false">Frame pause [F7]</button><button id="defaults">Reset defaults</button></aside>
+<div id="free-help" hidden style="position:fixed;bottom:2vh;left:2vw;z-index:6;pointer-events:none;background:#151a29e8;padding:.55em .8em">Freelook · Left-drag to look · Middle-click toggles look · WASD move · Q/E down/up · Shift faster · F7 freeze · F6/Esc exit</div>
 <script type="importmap">{"imports":{"three.quarks":"./node_modules/three.quarks/dist/three.quarks.esm.js","quarks.core":"./node_modules/quarks.core/dist/quarks.core.esm.js","three":"./vendor/build/three.module.min.js","cannon-es":"./vendor/cannon-es.js","three/addons/":"./vendor/examples/jsm/"}}</script>
 <script type="module" src="./game.js"></script>
 </html>

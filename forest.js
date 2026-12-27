@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
-import {hazards,pose,L,clamp,bearing,delta,shortcuts,trailAt,skeletons,creekLevel} from './sim.js'
+import {advanceMetres,trackGap,hazards,pose,L,clamp,bearing,shortcuts,trailAt,skeletons,creekLevel,forestClearing,clearingDivider,forestEdge,forestBank,poolShoreLimit,moonRail,ground} from './sim.js'
 
 const pi=Math.PI,up=new T.Vector3(0,1,0)
 const vec=(...a)=>new T.Vector3(...a)
@@ -60,10 +60,13 @@ export function buildForest(scene){
  }
  const road=path('#4a4555',21000),soil=path('#774636',17500),floor=path('#202333',17000)
  const ctx=road.image.getContext('2d')
- for(let j=0;j<2;j++){
-  ctx.fillStyle='#d0a454'
-  for(let i=0;i<150;i++)ctx.fillRect(493+j*28+rnd()*6,rnd()*1024,4+rnd()*6,4+rnd()*15)
- }
+ // Repeat the worn asphalt across wide roads, but only paint one divider.
+ const stripes=texture(x=>{
+  x.fillStyle='#d0a454'
+  for(let j=0;j<2;j++)for(let i=0;i<150;i++)
+   x.fillRect(493+j*28+rnd()*6,rnd()*1024,4+rnd()*6,4+rnd()*15)
+ })
+ stripes.wrapS=T.ClampToEdgeWrapping
  for(let i=0;i<105;i++){
   let a=rnd()*1024,b=rnd()*1024
   ctx.beginPath();ctx.moveTo(a,b)
@@ -87,13 +90,41 @@ export function buildForest(scene){
    x.fillRect(rnd()*1024,rnd()*1024,rnd()*96+8,rnd()*4+1)
   }
  })
+ // Retain just the bank rows for vertical camera probes against the drawn triangles.
+ const bankRows=[]
+ const ray=new T.Ray(vec(0,100,0),vec(0,-1,0))
+ const va=vec(0,0,0),vb=va.clone(),vc=va.clone(),hit=va.clone()
+ function bankHeight(x,z){
+  ray.origin.set(x,100,z)
+  let y=-Infinity
+  for(const row of bankRows){
+   const {bounds,positions,index,start,end}=row
+   if(x<bounds.min.x||x>bounds.max.x||z<bounds.min.z||z>bounds.max.z)continue
+   for(let i=start;i<end;i+=3){
+    va.fromBufferAttribute(positions,index[i])
+    vb.fromBufferAttribute(positions,index[i+1])
+    vc.fromBufferAttribute(positions,index[i+2])
+    if(ray.intersectTriangle(va,vb,vc,false,hit))y=Math.max(y,hit.y)
+   }
+  }
+  return y
+ }
+ function dividerAt(s,mid){
+  if(s<=forestBank.start||s>=forestBank.end)return mid
+  // Follow the dry lane as the road fans out around the ford.
+  const t=clamp(Math.min((s-forestBank.start)/16,(forestBank.end-s)/17),0,1)
+  return mid-15*t*t*(3-2*t)
+ }
  function ribbon(from,to,left,right,map,river=false,path=null){
-  const points=[],uv=[],indices=[],colors=[],n=left===-60&&!river?52:16
+  const points=[],uv=[],indices=[],colors=[],n=map===floor?52:map===road&&from===forestClearing.end?48:16
   for(let s=from;s<=to;s++){
+   const lo=typeof left==='function'?left(s):left,hi=typeof right==='function'?right(s):right
    for(let j=0;j<=n;j++){
-    const f=j/n,d=left+(right-left)*f+(path?path.center(s):0),p=pose(s,d)
-    points.push(p.x,river?creekLevel:p.y+(path?.055:0),p.z)
-    uv.push(f*(right-left)/16,s/16)
+    const taper=path?.depth?clamp(Math.min(s-from,to-s)/4,0,1):1
+    const d=(lo+(hi-lo)*j/n)*taper+(path?path.center(s):0),p=pose(s,d)
+    points.push(p.x,river===true?creekLevel:typeof river==='number'?river:p.y+(path?.055:0),p.z)
+    const u=map===road?.5+(d-dividerAt(s,(lo+hi)/2))/16:(d-lo)/16
+    uv.push(u,s/16)
     const shade=river?1:(.86+.11*Math.cos(s*.72+d*.5))*(s>451&&s<509?.56:1)
     colors.push(shade,shade,shade)
     const k=points.length/3-1
@@ -103,19 +134,39 @@ export function buildForest(scene){
   const g=new T.BufferGeometry()
   for(const [name,data,size] of [['position',points,3],['color',colors,3],['uv',uv,2]])g.setAttribute(name,new T.Float32BufferAttribute(data,size))
   g.setIndex(indices)
+  for(let s=Math.max(from,forestBank.start-20);s<Math.min(to,moonRail.end+15);s++){
+   const positions=g.attributes.position,index=g.index.array,start=(s-from)*n*6,end=start+n*6
+   const bounds=new T.Box3()
+   for(let i=start;i<end;i++)bounds.expandByPoint(va.fromBufferAttribute(positions,index[i]))
+   bankRows.push({bounds,positions,index,start,end})
+  }
   g.computeVertexNormals()
   const surface=new T.Mesh(g,new T.MeshStandardMaterial({map,vertexColors:true,side:T.DoubleSide,roughness:river?.13:map===soil?.48:.74,bumpMap:map,bumpScale:river?.12:.045}))
+  if(map===road)surface.material.onBeforeCompile=shader=>{
+   shader.uniforms.dividerMap={value:stripes}
+   shader.fragmentShader='uniform sampler2D dividerMap;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+    #include <map_fragment>
+    vec4 paint=texture2D(dividerMap,vMapUv);
+    diffuseColor.rgb=mix(diffuseColor.rgb,paint.rgb,paint.a);
+   `)
+  }
   surface.receiveShadow=true;scene.add(surface)
  }
- ribbon(0,610,-8,8,road);ribbon(610,688,-8,8,soil);ribbon(688,L,-8,8,road)
- ribbon(0,L,-60,-8,floor);ribbon(0,L,8,60,floor)
- ribbon(293,317,-60,60,water,true)
+ const {start:clearingStart,end:clearingEnd}=forestClearing
+ const leftEdge=s=>forestEdge(s,-1),rightEdge=s=>forestEdge(s,1)
+ ribbon(0,clearingStart,-8,8,road)
+ ribbon(clearingStart,clearingEnd,leftEdge,clearingDivider,soil)
+ ribbon(clearingStart,clearingEnd,clearingDivider,rightEdge,road)
+ ribbon(clearingEnd,L,leftEdge,rightEdge,road)
+ ribbon(0,L,-60,leftEdge,floor);ribbon(0,L,rightEdge,60,floor)
+ ribbon(294,316,-60,60,water,true)
+ ribbon(forestBank.poolStart,forestBank.poolEnd,poolShoreLimit,forestBank.poolRight,water,forestBank.waterLevel)
  const stone=new T.DodecahedronGeometry(1,0)
  const dummy=new T.Object3D()
  function batch(geo,items,mat=new T.MeshStandardMaterial({flatShading:true,roughness:.51})){
   const mesh=new T.InstancedMesh(geo,mat,items.length)
-  items.forEach(([p,x,y,z,color,angle=0],i)=>{
-   dummy.position.copy(p);dummy.rotation.set(0,angle,0);dummy.scale.set(x,y,z)
+  items.forEach(([p,x,y,z,color,angle=0,tilt=0],i)=>{
+   dummy.position.copy(p);dummy.rotation.set(0,angle,tilt);dummy.scale.set(x,y,z)
    dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,new T.Color(color))
   })
   mesh.castShadow=mesh.receiveShadow=!mat.isMeshBasicMaterial
@@ -123,22 +174,123 @@ export function buildForest(scene){
  }
  const stones=[],debris=[],lights=[],boards=[]
  const marker=texture(x=>{
-  x.fillStyle='#0c101e';x.fillRect(0,275,1024,474)
-  x.strokeStyle='#58ffdd';x.lineWidth=24;x.strokeRect(14,287,995,448)
-  x.fillStyle='#58ffdd';x.font='218px Race';x.textAlign='center'
-  x.fillText('BOOST',620,587,675)
-  x.beginPath();x.moveTo(71,510);x.lineTo(292,341);x.lineTo(292,676);x.fill()
+  x.fillStyle='#0c101e';x.fillRect(0,0,1024,1024)
+  x.strokeStyle='#58ffdd';x.lineWidth=27;x.strokeRect(19,39,986,946)
+  x.fillStyle='#58ffdd';x.font='218px Race';x.textAlign='center';x.textBaseline='middle'
+  x.fillText('BOOST',638,529,630)
+  x.beginPath();x.moveTo(89,512);x.lineTo(293,272);x.lineTo(293,752);x.fill()
  })
- const signMat=new T.SpriteMaterial({map:marker,alphaTest:.1})
+ const signMat=new T.MeshBasicMaterial({map:marker})
+ const turnFaces=[-1,1].map(direction=>texture(ctx=>{
+  ctx.fillStyle='#151922';ctx.fillRect(0,0,1024,1024)
+  ctx.strokeStyle='#a56624';ctx.lineWidth=24;ctx.strokeRect(27,29,970,966)
+  ctx.translate(512,512);ctx.scale(direction,1)
+  ctx.fillStyle='#ffcb67'
+  for(const x of [-270,-15,240]){
+   ctx.beginPath();ctx.moveTo(x-110,-266);ctx.lineTo(x+20,-266)
+   ctx.lineTo(x+145,0);ctx.lineTo(x+20,266);ctx.lineTo(x-110,266)
+   ctx.lineTo(x+20,0);ctx.closePath();ctx.fill()
+  }
+ }))
+ // Stations follow race direction. Put the boards on the outside of each
+ // bend and face them toward the approach, including across the lap seam.
+ const faces=[[],[]]
+ function markTurn(direction,size,stations,inset=-.5){
+  const side=-direction
+  for(const s of stations){
+   const p=pose(s,forestEdge(s,side)-side*inset)
+   const heading=bearing(s-4,'main'),angle=-heading-pi/2
+   const y=p.y+1.68*size
+   faces[direction<0?0:1].push([vec(p.x-Math.cos(heading)*.11,y,p.z-Math.sin(heading)*.11),
+    2.45*size,1.12*size,1,0xffffff,angle])
+   boards.push([vec(p.x,p.y+.82*size,p.z),.15,1.68*size,.15,0x211c24])
+   boards.push([vec(p.x,y,p.z),2.52*size,1.2*size,.12,0x161a20,angle])
+  }
+ }
+ const left=-1,right=1
+ markTurn(left,1.2,[21,49,77])
+ markTurn(right,1.1,[143,177])
+ markTurn(left,1.45,[241,271,301,329]) // creek
+ markTurn(left,1.25,[431])
+ markTurn(left,1.1,[458,480,502],.4) // inside the tunnel lining
+ markTurn(right,1.2,[548,577])
+ markTurn(left,1.25,[623,648])
+ markTurn(right,1.6,[672,682,690,698,706,714,722,730,738]) // high bank
+ markTurn(left,1.45,[748,755,760,765,771,780,790,799])
+ markTurn(right,1.5,[816,826,832])
+ markTurn(right,1.65,[835,838,841,844,847,850,853],-1.1)
+ // Follow the actual shoulder grade, including the run-out below the final sign.
+ let previous
+ for(let s=moonRail.start;s<=moonRail.end;s+=.5){
+  const p=pose(s,forestEdge(s,-1)-moonRail.offset)
+  const top=vec(p.x,p.y+moonRail.height,p.z)
+  if(Number.isInteger(s)){
+   boards.push([vec(p.x,p.y+.5,p.z),.17,1.28,.17,0x242637])
+   lights.push([top.clone(),.19,.15,.2,0xffbe42])
+  }
+  if(previous){
+   const diff=top.clone().sub(previous),mid=previous.clone().lerp(top,.5)
+   const yaw=-Math.atan2(diff.z,diff.x),tilt=Math.atan2(diff.y,Math.hypot(diff.x,diff.z))
+   boards.push([mid.clone().add(vec(0,-.21,0)),diff.length()+.05,.36,.16,0x606781,yaw,tilt])
+   lights.push([mid,diff.length()+.02,.065,.17,0xe9952d,yaw,tilt])
+  }
+  previous=top
+ }
+ markTurn(left,1.15,[887,921,955])
+ markTurn(left,1.1,[1047,1073])
+ faces.forEach((items,i)=>batch(new T.PlaneGeometry(),items,new T.MeshBasicMaterial({map:turnFaces[i]})))
+ // Raised studs use the placard colors to trace the edges through the clearing.
+ for(let s=clearingStart+4;s<clearingEnd;s+=5){
+  const divider=clearingDivider(s)
+  for(const side of [-1,1]){
+   const edge=forestEdge(s,side)
+   if(side<0&&divider-edge<2)continue
+   for(const d of [divider+side*.78,edge-side*.42]){
+    const p=pose(s,d)
+    lights.push([vec(p.x,p.y+.08,p.z),.40,.12,.25,side>0?0xffb846:0x61e8c7,-p.a])
+   }
+  }
+ }
  for(const path of shortcuts){
-  ribbon(path.start,path.end,-4.3,4.3,soil,false,path)
-  const p=pose(path.start-6,-7.2),sign=new T.Sprite(signMat)
-  sign.position.set(p.x,p.y+2.55,p.z);sign.scale.setScalar(4.5);scene.add(sign)
+  ribbon(path.start,path.end,-path.halfWidth,path.halfWidth,soil,false,path)
+  const s=path.split,divider=(path.center(s)+path.halfWidth+forestEdge(s,-1))*.5
+  const p=pose(s,divider),heading=bearing(s-4,'main')
+  const sign=new T.Mesh(new T.PlaneGeometry(3.75,1.25),signMat)
+  sign.rotation.y=-heading-pi/2
+  sign.position.set(p.x-Math.cos(heading)*.12,p.y+2.5,p.z-Math.sin(heading)*.12)
+  scene.add(sign)
+  boards.push([vec(p.x,p.y+1.26,p.z),.19,2.54,.19,0x192329])
+  boards.push([vec(p.x,p.y+2.5,p.z),3.81,1.3,.16,0x172329,-heading-pi/2])
   for(let s=path.start;s<=path.end;s+=4)for(const edge of [-1,1]){
-   const x=path.center(s)+edge*4.1
+   if(path.depth&&(s-path.start<4||path.end-s<4))continue
+   const x=path.center(s)+edge*(path.halfWidth-.2)
    if(x> -6)continue
    const q=pose(s,x)
    lights.push([vec(q.x,q.y+.27,q.z),.18,.54,.18,0x51ffcf])
+  }
+ }
+ // Amber lights crest the high bank. Low teal reflectors trace the ford.
+ for(let s=forestBank.start+8;s<forestBank.end-4;s+=4){
+  const rim=pose(s,forestEdge(s,-1)+.40)
+  lights.push([vec(rim.x,rim.y+.15,rim.z),.44,.16,.25,0xffc779,-rim.a])
+  if(s>forestBank.poolStart&&s<forestBank.poolEnd){
+   let shore=poolShoreLimit(s),wet=0
+   if(!ground(s,wet).wet)continue
+   for(let i=0;i<7;i++){
+    const x=(shore+wet)/2
+    if(ground(s,x).wet)wet=x
+    else shore=x
+   }
+   const p=pose(s,shore-.22)
+   lights.push([vec(p.x,Math.max(p.y,forestBank.waterLevel)+.09,p.z),.34,.15,.20,0x6bffe3,-p.a])
+  }
+ }
+ // Use larger left-facing boards on the outside of the exit bend.
+ const exitStart=forestBank.end-7,exitEnd=forestBank.end+23
+ for(let s=exitStart-4;s<exitEnd+1;s+=1.35){
+  for(const side of [-1,1]){
+   const p=pose(s,forestEdge(s,side)-side*.65)
+   lights.push([vec(p.x,p.y+.13,p.z),.75,.15,.38,side===1?0xffb54c:0xffe7b8,-p.a])
   }
  }
  for(const h of hazards)if(h.rock){
@@ -147,7 +299,7 @@ export function buildForest(scene){
  }
  for(let i=0;i<5500;i++){
   const s=rnd()*L,x=(rnd()<.5?-1:1)*(rnd()<.8?6.5+rnd()*4:rnd()*7)
-  if(s>610&&s<688||s>293&&s<317)continue
+  if(s>=clearingStart&&s<clearingEnd||s>293&&s<317)continue
   const p=pose(s,x),r=(.05+rnd()*.17)*(Math.abs(x)<6.5?.5:1)
   debris.push([vec(p.x,p.y,p.z),r,r*.6,r*1.4,i%2?0x514851:0x716574,rnd()*6])
  }
@@ -163,16 +315,11 @@ export function buildForest(scene){
  for(const items of stretches)if(items.length)batch(stone,items).castShadow=false
  for(let s=0;s<L;s+=12)for(const side of [-1,1]){
   if(side<0&&trailAt(s)&&Math.abs(trailAt(s).center(s)+8)<5)continue
-  const p=pose(s,side*7.85),v=vec(p.x,p.y+.55,p.z)
+  const edge=forestEdge(s,side)
+  const p=pose(s,edge-side*.15),v=vec(p.x,p.y+.55,p.z)
   boards.push([v,.13,1.25,.13,0x281925])
   lights.push([v.clone().add(vec(0,.58,0)),.21,.28,.21,side<0?0xff9a38:0xffca6a])
-  const bend=delta(bearing(s+14,'main'),bearing(s,'main'))
-  if(Math.abs(bend)>.2&&side*bend<0){
-   for(let k=-3;k<=3;k++){
-    const q=pose(s+Math.abs(k)*.12,side*7.8)
-    lights.push([vec(q.x,q.y+1.82+k*.11,q.z),.17,.16,.17,0xffb72b])
-   }
-  }
+
  }
  for(let i=0;i<24;i++)for(let j=0;j<2;j++){
   const p=pose(j*.58,i*.65-7.475)
@@ -262,7 +409,11 @@ export function buildForest(scene){
  }
  const far=[]
  for(let i=0;i<1100;i++){
-  const s=rnd()*L,d=(i%2?-1:1)*(24+rnd()*31)
+  const s=rnd()*L,side=i%2?-1:1
+  // Keep the full cone base beyond the widened bank's crest.
+  const near=side<0&&s>=forestBank.start&&s<=forestBank.end
+   ?Math.max(24,-leftEdge(s)+8):24
+  const d=side*(near+rnd()*(55-near))
   if(trailAt(s)&&Math.abs(trailAt(s).center(s)-d)<11)continue
   const p=pose(s,d)
   far.push([vec(p.x,p.y+5,p.z),3+rnd()*4,14+rnd()*22,4,0x101325,rnd()*6])
@@ -330,6 +481,26 @@ export function buildForest(scene){
   const p=pose(s,side*(8.2+rnd()*.7))
   spores.push([vec(p.x,p.y+.6+rnd()*2,p.z),.36,.17,.28,s%4?0x45f2cc:0x8bb8ff])
  }
+ // Carry the tunnel spores along low-contrast edges. Keep route dividers
+ // open and space markers in metres even on the stretched bank.
+ function guideEdge(start,end,side,spacing,path){
+  let i=0
+  for(let s=start;s<end;s=advanceMetres(s,spacing)){
+   const d=path?path.center(s)-path.halfWidth:forestEdge(s,side)
+   if(path&&d>forestEdge(s,-1)-.5)continue
+   const x=d+side*.22,p=pose(s,x),g=ground(s,x)
+   const floor=g.wet?Math.max(p.y,g.waterLevel):p.y
+   const y=floor+.88+.19*Math.sin(s*1.7+side)
+   spores.push([vec(p.x,y,p.z),.32,.16,.27,i++%3?0x45f2cc:0x8bb8ff])
+  }
+ }
+ for(const side of [-1,1]){
+  guideEdge(283,329,side,4)
+  guideEdge(forestClearing.start+8,forestClearing.end-8,side,8)
+ }
+ guideEdge(forestBank.poolStart-3,forestBank.poolEnd+2,1,7)
+ guideEdge(779,806,1,8)
+ for(const path of shortcuts)guideEdge(path.start,path.end,-1,6,path)
  const tunnel=new T.Mesh(mergeGeometries(trunk),forestMat);tunnel.castShadow=tunnel.receiveShadow=true;scene.add(tunnel)
  batch(stone,leaves);batch(stone,spores,new T.MeshBasicMaterial({color:new T.Color(1.6,2.4,2.2)}))
  // Reuse the articulated pieces as debris, with no rigid bodies to slow racers.
@@ -402,7 +573,7 @@ export function buildForest(scene){
    if(!group.visible)continue
    if(!actor.cooldown){
     mat.opacity=1
-    const near=cars.some(c=>!c.left&&!c.finish&&Math.hypot(c.distance%L-actor.s,c.d-actor.x)<24)
+    const near=cars.some(c=>!c.left&&!c.finish&&Math.hypot(trackGap(actor.s,c.distance),c.d-actor.x)<24)
     rig.alarm=clamp(rig.alarm+dt*(near?4.8:-1.6),0,1)
     const idle=1-rig.alarm**2*(3-2*rig.alarm)
     const sway=Math.sin(clock*1.8+actor.s)
@@ -428,7 +599,7 @@ export function buildForest(scene){
     const {velocity,spin}=m.userData
     velocity.y-=17*dt
     m.position.addScaledVector(velocity,dt)
-    const floor=pose(actor.s-m.position.z,actor.x+m.position.x).y-group.position.y+.075
+    const floor=pose(advanceMetres(actor.s,-m.position.z),actor.x+m.position.x).y-group.position.y+.075
     if(m.position.y<floor){
      m.position.y=floor;velocity.y=Math.abs(velocity.y)*.39
      velocity.x*=.72;velocity.z*=.72;spin.multiplyScalar(.85)
@@ -443,41 +614,16 @@ export function buildForest(scene){
   g.addColorStop(0,'#ffe7ca');g.addColorStop(.55,'#e1b597bc');g.addColorStop(1,'#bf8e6600')
   x.fillStyle=g;x.fillRect(0,0,1024,1024)
  })
+ let dustCursor=0
  const dust=Array.from({length:144},()=>{
   const sprite=new T.Sprite(new T.SpriteMaterial({map:dustMap,color:0xbe927e,transparent:true,depthWrite:false}))
   sprite.visible=false;scene.add(sprite);return sprite
  })
- // Soft overlapping wisps break up the distant haze at tire height.
- const mistMap=texture(x=>{
-  for(let i=0;i<420;i++){
-   const u=rnd()*2-1,v=(rnd()+rnd()-1)*.75
-   const w=1-u*u-v*v
-   if(w<=0)continue
-   const radius=24+104*rnd(),cx=512+u*390,cy=530+v*385+64*Math.sin(5*u)
-   const puff=x.createRadialGradient(cx,cy,0,cx,cy,radius)
-   puff.addColorStop(0,'rgba(255,255,255,'+(.17*w)+')')
-   puff.addColorStop(1,'rgba(255,255,255,0)')
-   x.fillStyle=puff;x.fillRect(cx-radius,cy-radius,2*radius,2*radius)
-  }
- })
- const cold=new T.Color(0x7287af),lit=new T.Color(0xffe8ba)
- const mist=[]
- for(let s=0;s<L;s+=8){
-  const creek=Math.abs(s-305)<38,deep=creek||s>428&&s<526||s>855&&s<943
-  const offset=(rnd()-.5)*(deep?13:30),p=pose(s,offset)
-  const bank=new T.Sprite(new T.SpriteMaterial({map:mistMap,depthWrite:false,fog:false,transparent:true}))
-  bank.scale.set(15+rnd()*15,(deep?6:3)+rnd()*4,1)
-  const phase=rnd()*pi*2
-  bank.material.rotation=(rnd()-.5)*.12
-  bank.position.set(p.x,p.y+.65,p.z)
-  scene.add(bank)
-  mist.push({bank,p,phase,density:(deep?.53:.32)*(.65+.35*rnd())})
- }
- const beams=[],relative=vec()
- let cursor=0
+ // Bake ground elevation and mist density in world XZ. Average nearby
+ // samples so the mist follows banks without copying every bump in the road.
+ const fogField=makeFogField()
  function clear(){
   for(const rig of cast.values())rig.alarm=0
-  beams.length=0
   dust.forEach(d=>d.visible=false)
  }
  function update(cars,models,clock,dt){
@@ -485,17 +631,6 @@ export function buildForest(scene){
   water.offset.x=clock*.38
   updateTrees()
   updateBones(clock,dt,cars)
-  for(const c of cars){
-   const m=models[c.id]
-   const beam=beams[c.id]??={pos:vec(),dir:vec()}
-   beam.off=c.damage>=12
-   beam.pos.copy(m.position)
-   beam.dir.set(0,0,-1).applyQuaternion(m.quaternion)
-  }
-  for(const {bank,p,phase} of mist){
-   const sway=Math.sin(clock*.23+phase)*4
-   bank.position.set(p.x-sway*Math.sin(p.a),p.y+.75+.32*Math.sin(clock*.39+phase),p.z+sway*Math.cos(p.a))
-  }
   if(!dt)return
   for(const c of cars){
    if(!c.dirt||c.air>.12||Math.abs(c.v)<5||c.type==='bellows')continue
@@ -503,7 +638,7 @@ export function buildForest(scene){
    if(c.dustTimer>0)continue
    c.dustTimer=.065
    for(const side of [-1,1]){
-    const d=dust[cursor++%dust.length],m=models[c.id]
+    const d=dust[dustCursor++%dust.length],m=models[c.id]
     d.visible=true;d.material.rotation=rnd()*pi
     d.position.set(side*(c.type==='bike'?.16:.75),.48,1.65).applyQuaternion(m.quaternion).add(m.position)
     d.userData={owner:c.id,age:0,dx:rnd()*2-1,dz:rnd()*2-1,size:4.6+rnd()*2.2}
@@ -517,32 +652,52 @@ export function buildForest(scene){
    f.opacity=.21*Math.min(1,t*14)*Math.max(0,1-t)
   }
  }
- return {clear,update,scatter,view(camera,c){
+ return {fogField,clear,update,scatter,bankHeight,view(camera,c){
   visibleTrees(camera.position)
   for(const [actor,{group}] of cast){
    if(!actor.cooldown)group.visible=group.position.distanceToSquared(camera.position)<140*140
   }
   dome.position.copy(camera.position)
-  for(const {bank,density} of mist){
-   const distance=bank.position.distanceTo(camera.position)
-   bank.visible=distance>6&&distance<85
-   if(!bank.visible)continue
-   let glow=0
-   for(const beam of beams){
-    if(beam.off)continue
-    relative.subVectors(bank.position,beam.pos)
-    const along=relative.dot(beam.dir)
-    if(along<2||along>42)continue
-    const lateralSq=Math.max(0,relative.lengthSq()-along*along)
-    glow=Math.max(glow,(1-along/42)*Math.exp(-lateralSq/(12+along*along*.12)))
-   }
-   bank.material.color.copy(cold).lerp(lit,glow*.7)
-   bank.material.opacity=density*clamp((distance-6)/11,0,1)*clamp((85-distance)/40,0,1)
-  }
   for(const d of dust)if(d.visible){
    const dist=d.position.distanceTo(camera.position)
    const near=clamp((dist-3)/3,0,1)
    d.material.opacity=d.userData.opacity*near*(d.userData.owner===c.id?.26:1)
   }
  }}
+}
+
+// Two metres per texel, centred on the extended course.
+function makeFogField(){
+ const w=512,h=256,n=w*h
+ const heights=new Float32Array(n),density=new Float32Array(n),weights=new Float32Array(n)
+ for(let s=0;s<L;s+=s>=forestBank.start&&s<forestBank.join?.5:2){
+  const portal=Math.min(Math.abs(s-450),Math.abs(s-510))
+  const cover=1-.88*clamp((30-Math.abs(s-480))/13,0,1)
+  const mist=cover*(.42+.46*Math.exp(-((portal/11)**2))+.45*Math.exp(-(((s-305)/30)**2)))
+  for(let x=-48;x<=48;x+=2){
+   const p=pose(s,x),g=ground(s,x)
+   const y=g.wet?Math.max(p.y,g.waterLevel):p.y
+   const u=(p.x+672)/2-.5,v=(p.z+256)/2-.5
+   const amount=(g.wet?.96:mist)*clamp((48-Math.abs(x))/18,0,1)
+   for(let j=Math.floor(v)-1;j<=Math.floor(v)+2;j++)for(let i=Math.floor(u)-1;i<=Math.floor(u)+2;i++){
+    if(i<0||j<0||i>=w||j>=h)continue
+    const k=i+j*w,f=(2-Math.abs(i-u))*(2-Math.abs(j-v))
+    weights[k]+=f;heights[k]+=y*f;density[k]+=amount*f
+   }
+  }
+ }
+ const data=new Uint8Array(n*4)
+ let seed=781
+ for(let i=0;i<n;i++){
+  const weight=weights[i]||1
+  data[4*i]=255*clamp((heights[i]/weight+16)/48,0,1)
+  data[4*i+1]=255*clamp(density[i]/weight,0,1)
+  data[4*i+2]=(seed=Math.imul(seed,1664525)+1013904223)>>>24
+  data[4*i+3]=255
+ }
+ const map=new T.DataTexture(data,w,h)
+ map.magFilter=map.minFilter=T.LinearFilter
+ map.wrapS=map.wrapT=T.RepeatWrapping
+ map.needsUpdate=true
+ return map
 }

@@ -658,25 +658,40 @@ function bellows(root,body,lights,paint,spin) {
   }
   const hookPivot=V(0,.076,-.019),pivotOffset=V()
   const hookPositions=towHooks.map(hook=>hook.position.clone())
-  const swings=towHooks.map(()=>({angle:0,velocity:0}))
-  let previousSpeed,previousAir=0
+  const swings=towHooks.map(()=>({pitch:0,pitchRate:0}))
+  let previousSpeed,previousAir=0,distance=0
   return (dt,speed,steer,travel,frontAngle,lean,air)=>{
     if(dt<=0)return
-    const acceleration=THREE.MathUtils.clamp((speed-(previousSpeed??speed))/dt,-27,27)
-    const touchdown=previousAir>.075&&air<=.075
+    const {clamp,smoothstep}=THREE.MathUtils
+    const attitude=root.parent.rotation
+    const acceleration=clamp((speed-(previousSpeed??speed))/dt,-27,27)
+    const moving=smoothstep(Math.abs(speed),0,18)
+    const flight=smoothstep(air,0,.45)
+    const touchdown=previousAir>0&&air<=0
     previousSpeed=speed;previousAir=air
+    distance+=speed*dt
     for(const [i,hook] of towHooks.entries()){
       const swing=swings[i],side=sides[i]
-      const rearTravel=(travel[0]+travel[1])*.5
-      const target=THREE.MathUtils.clamp(-acceleration*.024+root.parent.rotation.x*.9+rearTravel*1.2
-        +side*steer*.15+THREE.MathUtils.smoothstep(air,0,.9)*.31,-.25,.63)
-      if(touchdown)swing.velocity+=side*.75+5.2
+      // Each shackle pivots around its fixed transverse pin. Small road
+      // vibrations excite each mount at a slightly different frequency.
+      const vibration=moving*(1-flight)*Math.sin(distance*.31+side*.6)
+      const pitch=clamp(-acceleration*.034-attitude.x+travel[i]*1.2
+        -.24*moving-.52*flight+.12*vibration,-1.12,.16)
+      if(touchdown){
+        swing.pitchRate-=7+side
+      }
       for(let remaining=dt;remaining>0;remaining-=1/120){
         const step=Math.min(remaining,1/120)
-        swing.velocity+=((target-swing.angle)*115-9*swing.velocity)*step
-        swing.angle=THREE.MathUtils.clamp(swing.angle+step*swing.velocity,-.36,.85)
+        const gravity=(98+side*7)*(1-.62*flight)
+        swing.pitchRate+=(gravity*Math.sin(pitch-swing.pitch)-4.6*swing.pitchRate)*step
+        swing.pitch+=step*swing.pitchRate
+        // The rear bumper stops the hook swinging through the hull.
+        if(swing.pitch>.2||swing.pitch< -1.35){
+          swing.pitch=clamp(swing.pitch,-1.35,.2)
+          swing.pitchRate*=-.32
+        }
       }
-      hook.rotation.x=swing.angle
+      hook.rotation.x=swing.pitch
       pivotOffset.copy(hookPivot).applyQuaternion(hook.quaternion)
       hook.position.copy(hookPositions[i]).add(hookPivot).sub(pivotOffset)
     }
@@ -762,7 +777,9 @@ function bike(root,body,lights,paint){
   swingarm.quaternion.setFromUnitVectors(up,axle.normalize())
   const standTarget=THREE.MathUtils.smoothstep(air,.60,1.20)
   standing+=(standTarget-standing)*(1-Math.exp(-dt*(standTarget>standing?10:8)))
-  const tuckTarget=Math.max(boost?.85:0,Math.min(1,Math.abs(lean)/.48))
+  const speedTuck=THREE.MathUtils.smoothstep(v*3.6,60,160)
+  const leanTuck=Math.min(1,Math.abs(lean)/.48)
+  const tuckTarget=boost?1:.5*Math.max(speedTuck,leanTuck)
   crouch+=(tuckTarget-crouch)*(1-Math.exp(-dt*8))
   const tuck=crouch*(1-standing)
   rider.position.set(-lean*.30,1.16+.38*standing-.08*tuck,.31-.20*standing-.08*tuck)
@@ -1277,6 +1294,20 @@ function setupVehicleDetail(root){
  }
 }
 
+// Compress close headlight hotspots on paint and helmets only.
+const vehicleLighting=THREE.ShaderChunk.lights_fragment_begin.replace(
+ 'getSpotLightInfo( spotLight, geometryPosition, directLight );',
+ '$&\n directLight.color *= 0.65 / (1.0 + 0.22 * directLight.color.r);'
+)
+function softenHeadlights(material){
+ if(!material.isMeshStandardMaterial)return
+ const compile=material.onBeforeCompile,key=material.customProgramCacheKey()
+ material.onBeforeCompile=function(shader,renderer){
+  compile.call(this,shader,renderer)
+  shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_begin>',vehicleLighting)
+ }
+ material.customProgramCacheKey=()=>key+'-vehicle-lighting'
+}
 export function makeVehicle(type,color) {
   const hover=type==='bellows', root=new THREE.Group(), chassis=new THREE.Group();
   root.add(chassis);
@@ -1322,6 +1353,7 @@ export function makeVehicle(type,color) {
   root.traverse(object=>{
    const material=object.material
    if(!material||!material.colorWrite||cameraMaterials.has(material))return
+   softenHeadlights(material)
    // Dither opaque parts so their surviving pixels still write depth.
    // This avoids sorting the wheels, chassis and driver as glass.
    if(!material.transparent)material.alphaHash=true

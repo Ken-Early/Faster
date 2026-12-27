@@ -1,7 +1,7 @@
 import {graphics} from './lighting.js'
 import {makeRoadLife} from './roadlife.js'
 import {buildForest} from './forest.js'
-import {hazards,skeletons,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel,slipstreamCharging,pendingDriftTurbo} from './sim.js'
+import {advanceMetres,trackGap,trackMetres,hazards,skeletons,inReturnDip,forest,selectForest,tune,ground,raceScore,compareResults,badgePoints,checkpointPenalty,seaLevel,slipstreamCharging,pendingDriftTurbo,forestBank} from './sim.js'
 import * as T from 'three'
 import {makeVehicle} from './vehicles.js'
 import {scenery} from './scenery.js'
@@ -88,15 +88,16 @@ function model(id,type){
  }
  const m=vehicles.get(key);m.visible=true;return m
 }
-function setup(grid=types){
+function setup(grid=types,soloOptions){
  lighting.clearTags()
  sound.clearRivals()
  life.clear();night?.clear();suspensions.clear();track.resetArrowPosts()
- cars=create(grid).slice(0,racing?grid.length:4)
+ cars=create(grid,soloOptions).slice(0,racing?grid.length:4)
  vehicles.forEach(m=>m.visible=false)
  models=cars.map(c=>model(c.id,c.type))
 }
 function dock(){
+ resetDebugView()
  mode='dock';setup()
  $('exit').textContent='Back to dock'
  $('menu').hidden=false;$('hud').hidden=$('panel').hidden=true;$('count').textContent=''
@@ -113,20 +114,21 @@ function dock(){
  if(ranked)connect()
 }
 function begin(){
- if(!courseChosen)return
+ if(!courseChosen){$('playNow').click();return}
  if(ranked){if(mode==='results')dock();join();return}
  launch([vehicleChoice==='random'?randomVehicle():vehicleChoice])
 }
 function launch(grid,startGrid){
+ resetDebugView()
  clearPad()
- sound.unlock();setup(grid);mode='grid';time=-3;previousCount=0;acc=0
+ sound.unlock();setup(grid,racing?undefined:options);mode='grid';time=-3;previousCount=0;acc=0
  if(!racing)startGrid=shuffledStartGrid(cars.length,true)
  if(startGrid)cars.forEach((c,i)=>Object.assign(c,startGrid[i]))
  $('menu').hidden=$('panel').hidden=true;$('hud').hidden=false;document.body.className='playing'
  captureOnDrive=true
  captureMouse()
  $('hud').className='hud'
- $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward"></div><div class="reset-toast">Reset!</div><div id="opponents"></div><div class="checkpoint-alert" role="status" hidden><strong>Checkpoint missed</strong><span>Stay on track · −'+checkpointPenalty+' pts</span></div></div>').join('')
+ $('hud').innerHTML=cars.slice(0,1).map(()=>'<div class="view"><div class="stamp rank"></div><div class="stamp lap"></div><div class="stamp speed"></div><div class="stamp power"></div><div class="meter"><i></i></div><div class="notice"></div><svg class="streaks" viewBox="0 0 100 100" preserveAspectRatio="none">'+streaks+'</svg><div class="saved"></div><div class="reward" hidden><span>+'+badgePoints+' PTS</span><span class="repair" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.7 4.7a7 7 0 0 1-8.8 9.4l-7.3 7.3a2.8 2.8 0 0 1-4-4l7.3-7.3A7 7 0 0 1 18.3 1l-4.5 4.5.8 3 3 .8z"/><circle cx="3.7" cy="19.3" r="1.1" fill="#56ffcf"/></svg>REPAIR</span></div><div class="reset-toast">Reset!</div><div id="opponents"></div><div class="checkpoint-alert" role="status" hidden><strong>Checkpoint missed</strong><span>Stay on track · −'+checkpointPenalty+' pts</span></div></div>').join('')
  const meter=$('hud').querySelector('.meter')
  meter.insertAdjacentHTML('beforeend',[20,40,60,80].map(n=>`<span style="bottom:${n}%"></span>`).join('')+'<em></em><div class="drift-preview" aria-hidden="true" hidden></div>')
  meter.parentElement.insertAdjacentHTML('beforeend','<div class="slipstream" hidden><strong>Slipstream</strong><span>Turbo charging</span></div>')
@@ -214,17 +216,49 @@ for(const id of ['solo','online',...vehicleChoices])$(id).onclick=()=>{
  }
  dock()
 }
+$('playNow').onclick=()=>{
+ sound.unlock();sound.cue('select')
+ $('menu').classList.remove('welcome')
+ pickCourse(forest)
+}
 $('start').onclick=begin
 $('exit').onclick=()=>{if(racing){send({kind:'leave'});disconnect();racing=false;seat=0;ranked=false}dock()}
 $('again').onclick=()=>racing?showLeave():mode==='paused'?pause():begin()
 addEventListener('keydown',e=>{
+ const watchStep=watchId===null?0:({KeyA:-1,ArrowLeft:-1,KeyD:1,ArrowRight:1}[e.code]||0)
+ if(!watchBar.hidden&&debug.hidden&&$('panel').hidden&&
+    (e.code==='KeyT'||watchStep||(watchId!==null&&e.code==='Escape'))){
+  e.preventDefault()
+  if(!e.repeat){
+   if(watchStep)cycleWatch(watchStep)
+   else toggleWatch()
+  }
+  return
+ }
+ if(e.code==='F6'&&!ranked&&!racing){
+  e.preventDefault()
+  if(!e.repeat)setFreelook(!freeCamera.active)
+  return
+ }
+ if(e.code==='F7'&&!ranked&&!racing){
+  e.preventDefault()
+  if(!e.repeat)toggleFramePause()
+  return
+ }
+ if(mode==='dock'&&!courseChosen&&debug.hidden&&e.code==='Enter'){
+  e.preventDefault()
+  if(!e.repeat)begin()
+  return
+ }
  if(e.target===$('racer')){if(e.code==='Enter'){e.preventDefault();$('racer').blur();begin()}return}
  if(e.target===musicSlider&&/^(Arrow|Home|End|Page|Enter|Space)/.test(e.code))return
  if(ranked&&(e.code==='Backquote'||e.code==='F2'))return
  if(e.target.closest('#debug')&&['Enter','Space','ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.code))return
  if(e.code==='Enter'||e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault()
  if(e.code==='Backquote'||e.code==='F2'){e.preventDefault();if(!e.repeat)toggleTune();return}
+ if(freeCamera.active&&e.code==='Escape'){e.preventDefault();setFreelook(false);return}
  keys.add(e.code);if(e.repeat)return
+ if(freeCamera.active&&['Enter','KeyP'].includes(e.code))return
  if(e.code==='KeyL'){if(document.pointerLockElement)releaseMouse();else captureMouse()}
  if(e.code==='Escape'||e.code==='KeyP')pause()
  if(e.code==='KeyN')toggleSound()
@@ -233,9 +267,10 @@ addEventListener('keydown',e=>{
  if(mode==='dock'&&courseChosen&&!queued&&['ArrowRight','ArrowLeft'].includes(e.code))$(vehicleChoices[(vehicleChoices.indexOf(vehicleChoice)+vehicleChoices.length+(e.code==='ArrowRight'?1:-1))%vehicleChoices.length]).click()
 })
 addEventListener('keyup',e=>keys.delete(e.code))
-addEventListener('blur',()=>{keys.clear();if(!racing&&(mode==='race'||mode==='grid'))pause()})
+addEventListener('blur',()=>{keys.clear();if(!racing&&!framePaused&&!freeCamera.active&&(mode==='race'||mode==='grid'))pause()})
 addEventListener('gamepaddisconnected',()=>{if(!racing&&mode==='race')pause()})
 function input(pad){
+ if(freeCamera.active||watchId!==null)return {gas:0,brake:0,turn:0}
  const held=(a,b)=>keys.has(a)||keys.has(b)
  const axis=pad?.axes[0]||0,btn=j=>pad?.buttons[j]?.value||0
  return {turn:Math.abs(axis)>.13?axis:Number(held('KeyD','ArrowRight'))-Number(held('KeyA','ArrowLeft')),
@@ -291,7 +326,7 @@ function event(c,name,other,closing){
   return
  }
  if(name==='collision'){
-  const across=other.d-c.d,along=other.distance-c.distance
+  const across=other.d-c.d,along=trackGap(c.distance,other.distance,c.branch)
   models[c.id].userData.driverHit?.(across,along,closing)
   models[other.id].userData.driverHit?.(-across,-along,closing)
   life.collision(c,other,closing,models)
@@ -362,13 +397,17 @@ function hud(c){
  const progress=(time-c.badgeAt)/1.2
  v[8].hidden=!(progress>=0&&progress<1)
  if(!v[8].hidden){
-  label(v[8],'+'+badgePoints+' PTS'+(c.badgeRepaired?' · REPAIR':''))
-  const fly=clamp((progress-.52)/.48,0,1)**2
-  v[8].style.left=(50-42*fly)+'%'
-  v[8].style.top=(32-14*fly)+'%'
+  const repair=v[8].lastElementChild
+  repair.hidden=!c.badgeRepaired
+  const fly=clamp((progress-.72)/.28,0,1)**2
+  const pop=Math.sin(Math.min(1,progress*6)*Math.PI)
   v[8].style.opacity=1-fly
-  const scale=1+.35*Math.sin(Math.min(1,progress*5)*Math.PI)-fly*.55
-  v[8].style.transform='translate(-50%,-50%) rotate(-6deg) scale('+scale+')'
+  v[8].style.transform='translateY('+(-fly*.65)+'em) skew(-8deg) rotate(-2deg) scale('+(1+.1*pop-.2*fly)+')'
+  if(c.badgeRepaired){
+   const reveal=clamp((progress-.08)/.13,0,1)
+   repair.style.opacity=reveal
+   repair.style.transform='translateY('+((reveal-1)*65)+'%)'
+  }
  }
  v[4].firstChild.style.height=c.turbo+'%'
  const preview=v[4].querySelector('.drift-preview')
@@ -387,7 +426,8 @@ function hud(c){
  v[6].style.fill=forest?'#b4cbff':'#07050c'
  const deep=c.offRoad&&c.wet&&!forest&&seaLevel-ground(s,lane(s,c.branch)+c.d).height>.75
  const terrainLabel=deep?'DEEP WATER':c.wet?'SHALLOWS':'OFF TRACK'
- label(v[5],c.offRoad?terrainLabel:c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?'BLACKWATER CREEK':c.dirt?'LOOSE DIRT':''):c.wet?(c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
+ const forestWater=s>=forestBank.poolStart&&s<=forestBank.poolEnd?'SHALLOW FORD':'BLACKWATER CREEK'
+ label(v[5],c.offRoad?terrainLabel:c.finish?'FINISH  '+format(c.finish):!forest&&s>220&&s<340?'← ROAD   /   WATER '+(c.flow>0?'+ FLOW':'− FLOW')+' →':time<c.until?c.message:time<0?courseName().toUpperCase():forest?(c.wet?forestWater:c.dirt?'LOOSE DIRT':''):c.wet?(inReturnDip(s)?'SHALLOWS':c.flow>0?'WITH CURRENT':'AGAINST CURRENT'):'')
  const returnAlert=v[14]
  label(returnAlert.firstElementChild,usingPad?'Y':'R')
  returnAlert.hidden=!(c.offRoadTicks*step>=3)
@@ -480,7 +520,7 @@ function fadeCameraObstructions(player,forward,dt,preview){
   model.userData.setCameraOpacity(model.userData.cameraOpacity)
  }
 }
-function render(c,dt){
+function render(c,dt,viewDt=dt){
  const w=innerWidth,h=innerHeight,y=0
  const m=models[c.id],p=m.position.clone(),a=bearing(c.distance,c.branch)
  p.y-=m.userData.resetDropHeight
@@ -496,11 +536,15 @@ function render(c,dt){
  camera.aspect=w/h;camera.fov=preview?43:59+10*c.cameraRush
  camera.updateProjectionMatrix()
  camera.position.copy(p).addScaledVector(f,preview?-7.2:-5.35+clamp((camera.aspect-1.2)*.85,0,.56)-.65*c.cameraRush)
- const grade=clamp((pose(c.distance+5,lane(wrap(c.distance+5),c.branch)+c.d).y-pose(c.distance-5,lane(wrap(c.distance-5),c.branch)+c.d).y)/10,-.36,.36)
+ const heightAt=m=>{
+  const at=wrap(advanceMetres(c.distance,m,c.branch))
+  return pose(at,lane(at,c.branch)+c.d).y
+ }
+ const grade=clamp((heightAt(5)-heightAt(-5))/10,-.36,.36)
  if(!preview){
   camera.position.x+=Math.sin(clock*80)*c.hit*.44
  }
- const cameraHeight=preview?2.12:2.28-.14*c.cameraRush
+ const cameraHeight=preview?2.12:2.28+(c.type==='bike'?.2:0)-.14*c.cameraRush
  c.cameraY=c.cameraY===undefined?p.y+cameraHeight:
    c.cameraY+(p.y+cameraHeight-c.cameraY)*(1-Math.exp(-dt*13))
  camera.position.y=preview?c.cameraY:clamp(c.cameraY,p.y+cameraHeight-.35,p.y+cameraHeight+.35)+Math.cos(clock*66)*c.hit*.32
@@ -515,8 +559,29 @@ function render(c,dt){
   camera.position.y-=.34*kick*Math.sin(elapsed*41)
   camera.position.addScaledVector(r,.075*kick*Math.sin(elapsed*57))
  }
+ const roaming=freeCamera.active&&watchId===null
  camera.lookAt(look)
- fadeCameraObstructions(m,f,dt,preview)
+ if(forest&&!preview&&!roaming){
+  const s=wrap(c.distance),eye=camera.position
+  let lift=0
+  if(s>=forestBank.start-10&&s<=forestBank.join+8){
+   const pivot=p.y+.75
+   for(let i=1;i<=10;i++){
+    const t=i/10
+    const floor=night.bankHeight(p.x+(eye.x-p.x)*t,p.z+(eye.z-p.z)*t)
+    lift=Math.max(lift,(floor+.22-pivot)/t+pivot+.55-eye.y)
+   }
+  }
+  // Clear rising ground immediately, then settle without bobbing over the crest.
+  c.bankLift=Math.max(lift,(c.bankLift??0)*Math.exp(-viewDt*6))
+  if(c.bankLift>.001){
+   const back=Math.hypot(eye.x-p.x,eye.z-p.z),rise=eye.y-p.y-.75
+   eye.y+=c.bankLift
+   camera.rotateX(Math.atan2(rise,back)-Math.atan2(rise+c.bankLift,back))
+  }
+ }
+ if(roaming)applyFreelook(viewDt)
+ fadeCameraObstructions(m,f,dt,preview||roaming)
  const view=$('hud').firstElementChild
  if(view?.querySelector('.badge-sparkle')){
   camera.updateMatrixWorld()
@@ -526,15 +591,15 @@ function render(c,dt){
   view.style.setProperty('--badge-x',clamp(50+50*anchor.x,8,92)+'%')
   view.style.setProperty('--badge-y',clamp(50-50*anchor.y,8,92)+'%')
  }
- if(forest){night.view(camera,c);forestBadges(clock,c)}else track(clock,c,cars)
- for(const car of cars)models[car.id].userData.setDetail(car.id===seat?0:models[car.id].position.distanceTo(camera.position))
- lighting.draw(p,f,racing&&(mode==='grid'||mode==='race')?models:null,preview?0:c.cameraRush)
- if(mode==='race'||mode==='grid')hud(c)
+ if(forest){night.view(camera,c);lighting.mist(night.fogField,clock,models);forestBadges(clock,c)}else track(clock,c,cars)
+ for(const car of cars)models[car.id].userData.setDetail(car.id===c.id?0:models[car.id].position.distanceTo(camera.position))
+ lighting.draw(roaming?camera.position:p,roaming?freeCamera.forward:f,racing&&(mode==='grid'||mode==='race')?models:null,preview||roaming?0:c.cameraRush,watchId)
+ if(watchId===null&&(mode==='race'||mode==='grid'))hud(c)
 }
 function resize(){renderer.setSize(innerWidth,innerHeight,false)}
 addEventListener('resize',resize);resize();renderer.setScissorTest(false)
 function driving(){
- return (mode==='grid'||mode==='race')&&$('panel').hidden&&$('debug').hidden
+ return !freeCamera.active&&!cars[seat]?.finish&&(mode==='grid'||mode==='race')&&$('panel').hidden&&$('debug').hidden
 }
 const mouseCaptureEnabled=!navigator.webdriver&&!new URLSearchParams(location.search).has('test')
 let captureOnDrive=false
@@ -577,6 +642,11 @@ function pollController(now){
  if(pressed(10))releaseMouse()
  previousButtons=buttons
  if(!buttons[0])blockBoost=false
+ if(!watchBar.hidden&&!start&&!tuning){
+  if(confirm||back&&watchId!==null)toggleWatch()
+  else if(move&&x&&watchId!==null)cycleWatch(x)
+  return
+ }
  if(nameEdit){
   const field=$('racer'),letters=' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
   if(back||confirm||start||field.disabled){
@@ -605,9 +675,9 @@ function pollController(now){
   else pause()
  }else if(back&&mode==='dock'&&ranked)$(queued?'start':'solo').click()
  else if(!driving()&&usingPad){
-  const rows=!debug.hidden?[$('closeTune'),$('tuneTabs'),...debug.querySelectorAll('.setting'),$('defaults')]:
+  const rows=!debug.hidden?[$('closeTune'),$('freelook'),$('freezeFrame'),$('tuneTabs'),...debug.querySelectorAll('.setting'),$('defaults')]:
    !$('panel').hidden?[$('again'),$('exit'),$('sound'),$('music'),musicSlider,$('tweak')]:
-   [...$('menu').querySelectorAll('.row'),$('identity'),$('start'),$('sound'),$('music'),musicSlider,$('tweak')]
+   [$('playNow'),...$('menu').querySelectorAll('.row'),$('identity'),$('start'),$('sound'),$('music'),musicSlider,$('tweak')]
   const visible=rows.map(row=>[...(row.matches('button,input')?[row]:row.querySelectorAll('button,input'))]
    .filter(el=>!el.disabled&&el.getClientRects().length)).filter(row=>row.length)
   let i=visible.findIndex(row=>row.includes(padFocus))
@@ -636,7 +706,8 @@ function pollController(now){
  if(driving()){clearPad();return pad}
 }
 function frame(now){
- const dt=Math.min(.1,(now-last)/1000);last=now
+ const viewDt=Math.min(.1,Math.max(0,(now-last)/1000));last=now
+ const dt=framePaused?0:viewDt
  if(mode!=='paused')clock+=dt
  const pad=pollController(now)
  const help=$('padHelp')
@@ -647,7 +718,7 @@ function frame(now){
   if(help.textContent!==hint)help.textContent=hint
  }
  if(!driving())releaseMouse()
- if((mode==='race'||mode==='grid')&&(!lighting.preparing||racing)){
+ if(!framePaused&&(mode==='race'||mode==='grid')&&(!lighting.preparing||racing)){
  const controls=input(pad)
  if(racing){
   networkFrame(controls,now)
@@ -665,7 +736,7 @@ function frame(now){
  const humans=cars.filter(c=>c.human),first=humans.find(c=>c.finish)
  if(!racing&&first&&(cars.every(c=>c.finish)||time-Math.min(...humans.filter(h=>h.finish).map(h=>h.finish))>30))results()
  }
- const c=cars[seat]
+ const c=watchView()
  const listener=c
  // Client-only envelope. Physics awards charge only while actually in the wake.
  for(const car of cars){
@@ -679,13 +750,13 @@ function frame(now){
  }
  const station=wrap(listener.distance)
  const loose=forest?listener.dirt:ground(station,lane(station,listener.branch)+listener.d).sand
- sound.update(listener.v,listener.wet,listener.pulse>0,listener.type,mode==='race',listener.drift,listener.air,loose,forest,mode,
+ if(!freeCamera.active)sound.update(listener.v,listener.wet,listener.pulse>0,listener.type,mode==='race'&&!framePaused,listener.drift,listener.air,loose,forest,framePaused?'paused':mode,
   listener.turbo/100,listener.draftFade)
  if(!forest)ambient(clock)
  for(const car of cars)updateModel(car,mode==='paused'?0:dt)
  if(forest)night.update(cars,models,clock,mode==='race'?dt:0)
  life.update(cars,mode==='race'?dt:0,clock,models,seat)
- render(c,dt)
+ render(c,dt,viewDt)
  if(lighting.preparing&&(mode==='grid'||mode==='race'))label($('count'),'PREPARING GRAPHICS')
  requestAnimationFrame(frame)
 }
@@ -801,7 +872,7 @@ function receiveFrame(m){
  lastFrame=performance.now()
  targets=m.cars.map((state,i)=>{
   const c=cars[i],start={distance:c.distance,d:c.d,yaw:c.yaw,air:c.air}
-  const snap=c.branch!==state.branch||Math.abs(c.d-state.d)>4||Math.abs(c.distance-state.distance)>6
+  const snap=c.branch!==state.branch||Math.abs(c.d-state.d)>4||Math.abs(trackMetres(c.distance,c.branch)-trackMetres(state.distance,c.branch))>6
   Object.assign(c,state,{collected:new Set(state.collected)})
   models[i].visible=!c.left
   return {start:snap?state:start,state}
@@ -838,6 +909,128 @@ function rankedResults(m){
  $('status').textContent='Ready to race again.'
  seat=0
 }
+// Following a racer changes only the local view, never the seat or race inputs.
+const watchBar=$('watchBar')
+let watchId=null
+function canWatch(c){
+ return c.id!==seat&&!c.finish&&!c.left
+}
+function selectWatch(id){
+ if(watchId===id)return
+ if(id===null&&freeCamera.active)captureFreelookPose()
+ watchId=id
+ keys.clear()
+ releaseMouse()
+ document.body.classList.toggle('watching',id!==null)
+ const target=cars[id??seat]
+ target.cam=target.cameraY=undefined
+}
+function cycleWatch(direction){
+ const from=watchId??seat
+ for(let offset=1;offset<=cars.length;offset++){
+  const c=cars[(from+direction*offset+cars.length)%cars.length]
+  if(canWatch(c)){selectWatch(c.id);return}
+ }
+ selectWatch(null)
+}
+function toggleWatch(){
+ if(watchId===null)cycleWatch(1)
+ else selectWatch(null)
+}
+function watchView(){
+ const own=cars[seat]
+ const available=(mode==='race'||mode==='grid')&&(freeCamera.active||own.finish)&&cars.some(canWatch)
+ if(!available)selectWatch(null)
+ else if(watchId!==null&&!canWatch(cars[watchId]))cycleWatch(1)
+ watchBar.hidden=!available||!debug.hidden||!$('panel').hidden
+ if(!available)return own
+ const target=watchId===null?null:cars[watchId]
+ watchBar.classList.toggle('afterFinish',!target&&!freeCamera.active&&!!own.finish)
+ const single=!target||!cars.some(c=>canWatch(c)&&c!==target)
+ $('watchPrev').hidden=$('watchNext').hidden=single
+ $('watchName').hidden=!target
+ if(target){
+  const name=racing?roster[target.id].name:'CPU '+target.id
+  label($('watchName'),name+' · '+target.type+' · Lap '+target.lap+'/3 · '+Math.round(Math.abs(target.v)*3.6)+' km/h')
+ }
+ label($('watchToggle'),target?(freeCamera.active?'Freelook [T]':'Back [T]'):'Spectate [T]')
+ return target??own
+}
+$('watchToggle').onclick=toggleWatch
+$('watchPrev').onclick=()=>cycleWatch(-1)
+$('watchNext').onclick=()=>cycleWatch(1)
+let framePaused=false
+const freeCamera={active:false,position:new T.Vector3(),forward:new T.Vector3(),right:new T.Vector3(),
+ rotation:new T.Euler(0,0,0,'YXZ'),pointer:null,lookToggled:false}
+function captureFreelookPose(){
+ freeCamera.position.copy(camera.position)
+ freeCamera.rotation.setFromQuaternion(camera.quaternion,'YXZ')
+}
+function setFreelook(active){
+ if(active&&(ranked||racing))return
+ keys.clear()
+ releaseMouse()
+ selectWatch(null)
+ freeCamera.active=active
+ freeCamera.pointer=null
+ freeCamera.lookToggled=false
+ sound.pauseForSpectator(active)
+ if(active){
+  captureFreelookPose()
+  $('debug').hidden=true
+ }
+ $('freelook').setAttribute('aria-pressed',String(active))
+ $('free-help').hidden=!active
+}
+function toggleFramePause(){
+ if(ranked||racing)return
+ framePaused=!framePaused
+ $('freezeFrame').setAttribute('aria-pressed',String(framePaused))
+ $('freezeFrame').textContent=framePaused?'Resume frame [F7]':'Frame pause [F7]'
+}
+function resetDebugView(){
+ selectWatch(null)
+ if(freeCamera.active)setFreelook(false)
+ if(framePaused){
+  framePaused=false
+  $('freezeFrame').setAttribute('aria-pressed','false')
+  $('freezeFrame').textContent='Frame pause [F7]'
+ }
+}
+canvas.addEventListener('pointerdown',e=>{
+ if(!freeCamera.active||watchId!==null)return
+ if(e.button===1){
+  e.preventDefault()
+  freeCamera.lookToggled=!freeCamera.lookToggled
+  return
+ }
+ if(e.button!==0)return
+ freeCamera.pointer=e.pointerId
+ canvas.setPointerCapture(e.pointerId)
+})
+canvas.addEventListener('pointermove',e=>{
+ if(!freeCamera.active||watchId!==null||!$('debug').hidden||(!freeCamera.lookToggled&&freeCamera.pointer!==e.pointerId))return
+ freeCamera.rotation.y-=e.movementX*.003
+ freeCamera.rotation.x=clamp(freeCamera.rotation.x-e.movementY*.003,-1.52,1.52)
+})
+for(const event of ['pointerup','pointercancel','lostpointercapture']){
+ canvas.addEventListener(event,e=>{if(freeCamera.pointer===e.pointerId)freeCamera.pointer=null})
+}
+function applyFreelook(dt){
+ if($('debug').hidden){
+  const direction=(positive,negative)=>Number(keys.has(positive))-Number(keys.has(negative))
+  const speed=(keys.has('ShiftLeft')||keys.has('ShiftRight')?48:15)*dt
+  freeCamera.forward.set(0,0,-1).applyEuler(freeCamera.rotation)
+  freeCamera.right.set(1,0,0).applyEuler(freeCamera.rotation)
+  freeCamera.position.addScaledVector(freeCamera.forward,direction('KeyW','KeyS')*speed)
+  freeCamera.position.addScaledVector(freeCamera.right,direction('KeyD','KeyA')*speed)
+  freeCamera.position.y+=direction('KeyE','KeyQ')*speed
+ }
+ camera.position.copy(freeCamera.position)
+ camera.rotation.copy(freeCamera.rotation)
+}
+$('freelook').onclick=()=>setFreelook(!freeCamera.active)
+$('freezeFrame').onclick=toggleFramePause
 chooseCourse(previewForest)
 sound.unlock()
 requestAnimationFrame(frame)

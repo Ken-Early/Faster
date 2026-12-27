@@ -1,5 +1,5 @@
 import * as C from 'cannon-es'
-import {tune,ground,lane,wrap,clamp,pose,bearing,forest,L,rideSurface} from './sim.js'
+import {tune,ground,lane,wrap,clamp,pose,bearing,forest,trackGap,rideSurface,creekLevel} from './sim.js'
 
 // Vertical suspension at each contact. The arcade controller supplies planar motion.
 export function makeSuspension(type){
@@ -26,7 +26,7 @@ export function makeSuspension(type){
   const heading=bearing(s,c.branch)+c.yaw-center.a
   const sin=Math.sin(heading),cos=Math.cos(heading)
   const amount=hover?.35:tune.suspension
-  const reset=last===undefined||Math.abs(wrap(c.distance-last+L/2)-L/2)>5||c.ghost>.73
+  const reset=last===undefined||Math.abs(trackGap(last,c.distance,c.branch))>5||c.ghost>.73
   let nearEdge=false
   for(const p of posts){
    const u=p.x*cos-p.z*sin
@@ -60,7 +60,8 @@ export function makeSuspension(type){
   const [a,b,d,e]=posts.map(p=>p.body.position.y)
   const bounce=((a+b)*nose+(d+e)*1.21)/(2*(nose+1.21))-base
   const bounceY=base+rideLift+clamp(bounce*(miata?1.3:1),-.48,.65)
-  const y=floating?Math.max(base+.09,bounceY):bounceY
+  const lift=floating&&forest&&terrain.waterLevel===creekLevel?clamp((base-terrain.height)/.24,0,1):1
+  const y=floating?Math.max(base+.09*lift,bounceY):bounceY
   const contactPitch=Math.atan2(front-rear,nose+1.21)
   const contactBank=rearWidth?(rr-rl+fr-fl)/(2*(rearWidth+frontWidth)):0
   const contactRoll=Math.atan(contactBank*Math.cos(contactPitch))

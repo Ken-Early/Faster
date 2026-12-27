@@ -59,7 +59,11 @@ export function graphics(renderer,scene,camera,sun){
  const hdr=!!renderer.extensions.has('EXT_color_buffer_float')
  const target=new T.WebGLRenderTarget(1,1,{type:hdr?T.HalfFloatType:T.UnsignedByteType,
   depthTexture:new T.DepthTexture(1,1),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter})
- const uniforms={imageMap:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new T.Vector2()},
+ const lamps=Array.from({length:4},()=>new T.Vector3())
+ const axes=lamps.map(()=>new T.Vector3())
+ const uniforms={fogField:{value:null},fogClock:{value:0},lamps:{value:lamps},axes:{value:axes},
+  eyeWorld:{value:camera.matrixWorld},invLens:{value:camera.projectionMatrixInverse},
+  imageMap:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new T.Vector2()},
   gradeMap:{value:grades[0]},night:{value:0},focusStrength:{value:0},...Object.fromEntries(Object.entries(settings).map(([k,value])=>[k,{value}]))}
  const quad=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
   depthTest:false,depthWrite:false,uniforms,
@@ -88,6 +92,45 @@ export function graphics(renderer,scene,camera,sun){
          +region(c,d,e,textureLod(imageMap,v-x-y,0.).rgb)
          +region(c,e,a,textureLod(imageMap,v+x-y,0.).rgb);
    return q.rgb/max(q.a,1.e-20);
+  }
+  uniform sampler2D fogField;
+  uniform mat4 eyeWorld,invLens;
+  uniform vec3 lamps[4],axes[4];
+  uniform float fogClock;
+  vec3 groundMist(vec3 color,float depthZ){
+   // Reconstruct the camera ray and integrate only up to the first solid surface.
+   vec3 ray=mat3(eyeWorld)*(invLens*vec4(v*2.-1.,1.,1.)).xyz;
+   float reach=min(depthZ*length(ray),64.);
+   if(reach<2.)return color;
+   ray=normalize(ray);
+   vec3 eye=eyeWorld[3].xyz;
+   float haze=0.,litMist=0.;
+   vec2 wind=vec2(.45,.17)*fogClock;
+   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))))-.5;
+   for(int i=0;i<8;i++){
+    float t=(float(i)+.5+jitter*.65)*reach/8.;
+    vec3 p=eye+t*ray;
+    vec2 uv=(p.xz+vec2(672.,256.))/vec2(1024.,512.);
+    vec2 field=textureLod(fogField,clamp(uv,.003,.997),0.).rg;
+    float height=p.y-(field.r*48.-16.);
+    vec2 q=(p.xz-wind+vec2(.35,-.6)*p.y)/vec2(512.,256.);
+    float noise=.68*textureLod(fogField,q*.105,0.).b+.32*textureLod(fogField,q*.29+wind*.0008,0.).b;
+    float layer=1.-smoothstep(.15,2.+noise*3.,height);
+    float fog=field.g*layer*smoothstep(1.,7.,t)*(1.-smoothstep(42.,64.,t))*(.25+1.5*noise*noise);
+    haze+=fog;
+    float light=0.;
+    for(int j=0;j<4;j++){
+     vec3 d=p-lamps[j];
+     float along=dot(d,axes[j]);
+     float radius=.75+.42*along;
+     float cone=1.-smoothstep(0.,radius*radius+.01,dot(d,d)-along*along);
+     light=max(light,cone*smoothstep(0.,4.,along)*(1.-smoothstep(8.,38.,along)));
+    }
+    litMist+=fog*light;
+   }
+   float stepSize=reach/8.;
+   return mix(color,vec3(.075,.105,.19),1.-exp(-.018*haze*stepSize))
+          +vec3(.004,.0034,.0026)*litMist*stepSize;
   }
   void main(){
    vec4 surface=texture2D(imageMap,v);
@@ -166,6 +209,7 @@ export function graphics(renderer,scene,camera,sun){
     vec3 glow=textureLod(imageMap,v,2.6).rgb*.6+textureLod(imageMap,v,4.3).rgb*.4;
     rgb+=bloom*max(glow-vec3(mix(.85,.25,night)),vec3(0.));
    }
+   if(night>.5)rgb=groundMist(rgb,z);
    rgb*=exposure;
    rgb=rgb*(1.+rgb*.18)/(1.+rgb*.75);
    // Roll off bright daylight colors together so individual channels retain hue.
@@ -254,11 +298,11 @@ export function graphics(renderer,scene,camera,sun){
   quad.add(mesh)
   tags.push({id,mesh,width,height:type==='bike'?2.18:type==='bellows'?2.35:2.05})
  }
- function updateTags(models){
+ function updateTags(models,watchId){
   for(const {id,mesh,width,height} of tags){
    const model=models?.[id]
    mesh.visible=false
-   if(!model?.visible)continue
+   if(id===watchId||!model?.visible)continue
    anchor.copy(model.position);anchor.y+=.95
    anchor.applyMatrix4(camera.matrixWorldInverse)
    const z=-anchor.z
@@ -309,7 +353,7 @@ export function graphics(renderer,scene,camera,sun){
   right.crossVectors(camera.up,key).normalize();up.crossVectors(key,right).normalize()
   scene.environment=skies[+dark]??=environment(renderer,dark)
  }
- function draw(p,f,models,focusStrength){
+ function draw(p,f,models,focusStrength,watchId){
   const q=settings.quality
   if(level!==q){
    level=q
@@ -344,8 +388,18 @@ export function graphics(renderer,scene,camera,sun){
   renderer.setRenderTarget(target)
   if(!prepare()){renderer.setRenderTarget(null);return}
   renderer.render(scene,camera)
-  updateTags(models)
+  updateTags(models,watchId)
   renderer.setRenderTarget(null);renderer.render(quad,screen)
  }
- return {settings,course,draw,clearTags,addTag,get preparing(){return pending}}
+ function mist(field,clock,models){
+  uniforms.fogField.value=field
+  uniforms.fogClock.value=clock
+  for(let i=0;i<lamps.length;i++){
+   const beam=models[i]?.userData.beam
+   if(!beam?.visible||!beam.intensity){axes[i].set(0,0,0);continue}
+   beam.getWorldPosition(lamps[i])
+   beam.target.getWorldPosition(axes[i]).sub(lamps[i]).normalize()
+  }
+ }
+ return {settings,course,draw,mist,clearTags,addTag,get preparing(){return pending}}
 }

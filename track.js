@@ -1,4 +1,4 @@
-import {ground,bump,seaLevel,manualMove} from './sim.js'
+import {ground,bump,seaLevel,manualMove,inReturnDip} from './sim.js'
 import banks from './embankments.js'
 import embankmentPaint from './embankment-paint.js'
 import * as T from 'three'
@@ -174,8 +174,9 @@ export function buildTrack(scene,badgesOnly=false){
  const surface=mat===sand?sand:new T.MeshStandardMaterial({map:mat.map,side:T.DoubleSide,roughness:.69,metalness:.02,bumpMap:mat.map,bumpScale:.028})
  if(mat===road)surface.onBeforeCompile=shader=>{
   shader.uniforms.clayMap={value:clay}
-  shader.vertexShader='attribute float mound; varying float rise;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nrise=mound;')
-  shader.fragmentShader='uniform sampler2D clayMap; varying float rise;\n'+shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
+  shader.uniforms.beachMap={value:beach}
+  shader.vertexShader='attribute float mound; varying float rise; varying vec2 dipPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nrise=mound;dipPoint=position.xz;')
+  shader.fragmentShader='uniform sampler2D clayMap, beachMap; varying float rise; varying vec2 dipPoint;\n'+shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
    #include <roughnessmap_fragment>
    float shore=smoothstep(.29,.49,abs(vMapUv.x-.5));
    float damp=shore*smoothstep(.28,.72,sin(vMapUv.y*3.8)*.36+.5+.12*sin(vMapUv.x*76.));
@@ -199,6 +200,15 @@ export function buildTrack(scene,badgesOnly=false){
    diffuseColor.rgb*=1.+pavement*(repair*mix(-.34,.32,step(.54,seed.x+seed.y*.3))-.48*tar);
    roughnessFactor-=.13*repair*pavement;
    vec3 soil=texture2D(clayMap,vMapUv).rgb;
+   // A few shallow tongues of beach sand wash across the low curb.
+   if(rise<0.&&vMapUv.x<.22){
+    vec3 grains=texture2D(beachMap,dipPoint*.23).rgb;
+    float reach=.102+.042*sin(run*4.)+.024*sin(run*9.+1.)+.009*sin(run*23.);
+    float edgeDistance=reach-vMapUv.x+.074*(grains.r-.59);
+    float wash=smoothstep(.15,1.18,-rise)*smoothstep(-.036,.029,edgeDistance);
+    diffuseColor.rgb=mix(diffuseColor.rgb,grains,.94*wash);
+    roughnessFactor=mix(roughnessFactor,.94,wash);
+   }
    float x=vMapUv.x;
    float rim=rise-.065+.027*sin(33.*x+run)+.018*sin(102.*x+run*3.)+.075*(soil.r-.47);
    float cover=smoothstep(.003,.034,rise)*smoothstep(-.024,.012,rim)*smoothstep(.008,.044,.5-shoulder);
@@ -229,7 +239,7 @@ export function buildTrack(scene,badgesOnly=false){
 
  for(let j=0;j<2;j++){
 
- const p=pose(s,lane(s,b)+offset(w,j),b)
+ const p=pose(s,lane(s,b)+offset(w,j,s),b)
 
  verts.push(p.x,h(j,p.y),p.z);uv.push(j,(s-start)/repeat)
 
@@ -304,7 +314,20 @@ export function buildTrack(scene,badgesOnly=false){
  surf.transparent=true;surf.depthWrite=false
  for(const side of [-1,1]){
   for(const [start,end,branch] of [[0,340,'main'],[340,660,side<0?'road':'water'],[660,L,'main']]){
-   ribbon(start,end,branch,(w,j)=>side*(w+(j?11.3:7.2)),()=>seaLevel+.026,surf,side<0?49:57)
+   ribbon(start,end,branch,(w,j,s)=>{
+    if(side<0&&inReturnDip(s)){
+     // Trace the actual shore as it sweeps over the curb.
+     let dry=0,wet=w+11
+     for(let i=0;i<10;i++){
+      const mid=(dry+wet)/2
+      if(ground(s,-mid).wet)wet=mid
+      else dry=mid
+     }
+     const blend=Math.min(1,(s-916)/20,(1050-s)/20)
+     return -(w+9.25+(wet-w-9.25)*blend+(j?1:-1)*(2.05-blend))
+    }
+    return side*(w+(j?11.3:7.2))
+   },()=>seaLevel+.026,surf,side<0?49:57)
   }
  }
 
@@ -552,12 +575,15 @@ export function buildTrack(scene,badgesOnly=false){
   x.fillText('AGAINST CURRENT',w/2,181,w-100)
  },1024,256)
  function gantry(s,label,color){
- const w=width(s)
+ const w=width(s),beam=pose(s)
+ beam.y+=6
  for(const k of [-1,1]){
- const p=pose(s,k*(w-.3));p.y+=3.35;box(p,.48,6.7,.6,0x182238)
- p.y-=1.9;box(p,.64,2.9,.76,0xff6926)
+ const foot=pose(s,k*(w-.3))
+ const height=beam.y+.70-foot.y
+ box({...foot,y:foot.y+height/2},.48,height,.6,0x182238)
+ box({...foot,y:foot.y+1.45},.64,2.9,.76,0xff6926)
  }
- const p=pose(s);p.y+=6;box(p,2*w,1.45,.52,0x121929)
+ const p=beam;box(p,2*w,1.45,.52,0x121929)
  p.x-=Math.cos(p.a)*.35;p.z-=Math.sin(p.a)*.35
  if(s===334){
  for(const k of [-1,1]){
